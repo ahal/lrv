@@ -515,6 +515,10 @@ var ReviewNoteManager = class {
 	getNotes() {
 		return this.notes.filter((n) => !n.discussion_id);
 	}
+	/** Whether a note has been answered; a host thread only takes a reply to its newest note. */
+	hasReply(note) {
+		return note.id !== void 0 && this.notes.some((other) => other.reply_to === note.id);
+	}
 	getNotesForFile(file) {
 		return this.getNotesForCommit().filter((note) => note.file === file);
 	}
@@ -13131,6 +13135,7 @@ var ReviewNoteMethods = class {
 			return actions;
 		}
 		const foreignHost = isForeignHostNote(note, this.context.own_revisions);
+		const canReply = !this.reviewNoteManager.hasReply(note);
 		const reply = el("button", {
 			className: `btn-secondary${foreignHost ? "" : " review-note-reply-btn"}`,
 			text: "Reply"
@@ -13141,7 +13146,7 @@ var ReviewNoteMethods = class {
 			this.showReviewNoteReplyForm(actions, note);
 		});
 		if (foreignHost) {
-			actions.appendChild(reply);
+			if (canReply) actions.appendChild(reply);
 			return actions;
 		}
 		if (disposition === "accepted" || disposition === "ignored") {
@@ -13191,7 +13196,9 @@ var ReviewNoteMethods = class {
 		});
 		actions.appendChild(accept);
 		if ((note.origin ?? "agent") === "agent") actions.appendChild(this.buildReviewNoteEditButton(actions, note));
-		actions.append(ignore, reply, discuss);
+		actions.append(ignore);
+		if (canReply) actions.appendChild(reply);
+		actions.appendChild(discuss);
 		return actions;
 	}
 	buildReviewNoteEditButton(actions, note) {
@@ -13995,10 +14002,6 @@ var PublishDialogMethods = class {
 			this.renderSubmitComments(preview, plainComments).then(() => {
 				if (generation !== rendering) preview.remove();
 			});
-			panel.appendChild(el("p", {
-				className: "submit-publish-note",
-				text: `Any unsubmitted drafts you have on ${revision.id} are published.`
-			}));
 			updateButton();
 			publish = async () => {
 				if (publishButton.disabled || publishButton.hidden) return;
@@ -14011,7 +14014,7 @@ var PublishDialogMethods = class {
 						headers: { "Content-Type": "application/json" },
 						body: JSON.stringify({
 							revision: revision.id,
-							comments: plainComments,
+							comments,
 							overall_comment: tabState.overall,
 							action: tabState.action
 						})
