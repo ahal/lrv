@@ -824,18 +824,6 @@ async fn auto_fetch_phab(diffs: &[DiffResponse], include_done: bool) -> Option<V
         return None;
     }
 
-    let client = (|| {
-        let base = &revisions[0].1;
-        let token = phabricator::phabricator_token(base)?;
-        PhabricatorClient::new(base.clone(), token)
-    })();
-    let client = match client {
-        Ok(client) => client,
-        Err(e) => {
-            eprintln!("warning: not loading Phabricator comments: {e:#}");
-            return Some(Vec::new());
-        }
-    };
     let mut hosts: Vec<(String, Vec<(usize, String)>)> = Vec::new();
     for (idx, base, id) in revisions {
         if let Some((_, revisions)) = hosts.iter_mut().find(|(host, _)| host == &base) {
@@ -846,9 +834,15 @@ async fn auto_fetch_phab(diffs: &[DiffResponse], include_done: bool) -> Option<V
     }
     let mut results = Vec::new();
     for (base, revisions) in hosts {
-        results.extend(
-            fetch_phab_notes(&client.with_base_url(base), revisions, include_done, diffs).await,
-        );
+        // Each host gets its own token: ~/.arcrc is keyed by host.
+        let client = phabricator::phabricator_token(&base)
+            .and_then(|token| PhabricatorClient::new(base.clone(), token));
+        match client {
+            Ok(client) => {
+                results.extend(fetch_phab_notes(&client, revisions, include_done, diffs).await)
+            }
+            Err(e) => eprintln!("warning: not loading Phabricator comments from {base}: {e:#}"),
+        }
     }
     results.sort_by_key(|(idx, _, _)| *idx);
     let mut notes = Vec::new();

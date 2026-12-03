@@ -238,13 +238,6 @@ impl PhabricatorClient {
         })
     }
 
-    pub fn with_base_url(&self, base_url: String) -> Self {
-        Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
-            ..self.clone()
-        }
-    }
-
     pub async fn fetch_review_notes(
         &self,
         revision: &str,
