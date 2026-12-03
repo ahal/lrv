@@ -238,13 +238,6 @@ impl PhabricatorClient {
         })
     }
 
-    pub fn with_base_url(&self, base_url: String) -> Self {
-        Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
-            ..self.clone()
-        }
-    }
-
     pub async fn fetch_review_notes(&self, revision: &str) -> Result<Vec<ReviewNote>> {
         let revision_id = parse_revision_id(revision).context("Invalid Phabricator revision")?;
         let monogram = format!("D{revision_id}");
