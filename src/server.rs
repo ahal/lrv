@@ -1,7 +1,7 @@
 use crate::agent::{Discussion, DiscussionRequest};
 use crate::config::UserConfig;
 use crate::repository;
-use crate::skill::{skill_install_paths, EMBEDDED_SKILL};
+use crate::skill::skill_install_paths;
 use crate::store::CommentStore;
 use crate::themes::{load_user_themes, UserTheme};
 use crate::types::*;
@@ -814,6 +814,7 @@ pub fn create_router(state: AppState, enable_trace: bool) -> Router {
         )
         .route("/api/agent/events", get(agent_events))
         .route("/api/agent/launch", post(launch_agent))
+        .route("/api/agent/models", get(agent_models))
         .route("/api/discussions/{id}", delete(delete_discussion))
         .route(
             "/api/review-notes",
@@ -1016,13 +1017,14 @@ async fn install_skill() -> Result<Json<serde_json::Value>, StatusCode> {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    for path in &paths {
+    for (path, content) in &paths {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         }
-        fs::write(path, EMBEDDED_SKILL).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        fs::write(path, content).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
+    let paths: Vec<_> = paths.into_iter().map(|(path, _)| path).collect();
     Ok(Json(serde_json::json!({
         "ok": true,
         "paths": paths,
@@ -1580,6 +1582,15 @@ async fn request_review(State(state): State<AppState>, Json(req): Json<ReviewReq
     if !state.agent.attached() && !state.launcher.running() {
         return StatusCode::CONFLICT.into_response();
     }
+    let root = state.context.working_directory.clone();
+    let diffs = state.diffs.clone();
+    let idx = req.commit_idx;
+    let context = tokio::task::spawn_blocking(move || {
+        let base = crate::review_context::base_revision(&root, &diffs);
+        crate::review_context::collect(&root, &base, &diffs[idx])
+    })
+    .await
+    .unwrap_or_default();
     let seq = state.agent.request_review(
         req.commit_idx,
         diff.commit_hash.clone(),
@@ -1587,6 +1598,7 @@ async fn request_review(State(state): State<AppState>, Json(req): Json<ReviewReq
             .as_deref()
             .and_then(|message| message.lines().next())
             .map(str::to_owned),
+        context,
     );
     (
         StatusCode::ACCEPTED,
@@ -1633,6 +1645,13 @@ fn agent_authorized(state: &AppState, headers: &HeaderMap) -> bool {
 struct AgentEventsQuery {
     after: Option<u64>,
     timeout: Option<u64>,
+}
+
+async fn agent_models(State(state): State<AppState>) -> Response {
+    if state.context.is_public {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(state.launcher.models().await).into_response()
 }
 
 async fn launch_agent(

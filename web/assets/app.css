@@ -966,6 +966,70 @@ body {
   margin-bottom: 10px;
 }
 
+.overview-section {
+  margin-top: 24px;
+}
+
+.overview-section h3 {
+  font-size: 14px;
+}
+
+.overview-comment {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+}
+
+.overview-location {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+button.overview-location {
+  align-self: flex-start;
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+}
+
+.overview-comment-content {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.overview-comment-body {
+  white-space: pre-wrap;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  flex: 1;
+}
+
+.overview-comment .btn-danger {
+  font-size: 11px;
+  padding: 4px 8px;
+}
+
+.overview-note .review-note {
+  height: auto;
+  margin: 4px 0 8px;
+}
+
+.overview-empty {
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 8px 0;
+}
+
 .commit-message-card {
   border: 1px solid var(--border-color);
   border-radius: 4px;
@@ -998,9 +1062,9 @@ body {
 .commit-message-body {
   font: inherit;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.35;
   color: var(--text-primary);
-  padding: 8px 0;
+  padding: 6px 0;
 }
 
 .commit-message-line {
@@ -1011,7 +1075,7 @@ body {
   white-space: pre-wrap;
   word-break: break-word;
   cursor: pointer;
-  padding: 3px 12px 3px 0;
+  padding: 0 12px 0 0;
 }
 
 .commit-message-line:hover {
@@ -1042,9 +1106,20 @@ body {
 }
 
 .commit-message-line:hover .commit-message-comment-button,
-.commit-message-comment-button.has-comments,
 .commit-message-comment-button:focus-visible {
   opacity: 1;
+}
+
+/* Inline comments and the comment form, aligned with the message text. */
+.commit-message-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 12px 6px 46px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent-color);
+  background: var(--bg-primary);
+  line-height: 1.4;
 }
 
 .commit-message-empty {
@@ -1159,31 +1234,9 @@ body {
 }
 
 .stacked-comment-form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   width: min(calc(80ch - 2px), 100%);
   min-width: 0;
   box-sizing: border-box;
-}
-
-.stacked-comment-ta {
-  width: 100%;
-  min-width: 0;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  border-radius: 0;
-  padding: 6px 8px;
-  font: inherit;
-  font-size: 12px;
-  resize: vertical;
-  box-sizing: border-box;
-}
-
-.stacked-comment-actions {
-  display: flex;
-  gap: 8px;
 }
 
 .stacked-comment-box {
@@ -1191,6 +1244,12 @@ body {
   flex-direction: column;
   gap: 4px;
   position: relative;
+}
+
+.stacked-comment-reply {
+  margin-left: 24px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-color);
 }
 
 .stacked-comment-meta {
@@ -1209,12 +1268,6 @@ body {
   display: flex;
   gap: 6px;
   margin-top: 2px;
-}
-
-.stacked-comment-del,
-.stacked-comment-edit {
-  font-size: 11px;
-  padding: 2px 6px;
 }
 
 #toggle-stacked.active {
@@ -1432,8 +1485,34 @@ body {
   pointer-events: auto;
 }
 
-.review-note-zone > .review-note {
+.review-note-zone > .review-note,
+.review-note-zone > .review-note-thread {
   width: calc(100% - 24px);
+}
+
+.review-note-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: calc(100% - 8px);
+  margin: 4px 12px;
+  overflow: auto;
+}
+
+.review-note-thread > .review-note {
+  flex-shrink: 0;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+}
+
+.review-note-thread > .review-note + .review-note {
+  margin-left: 24px;
+}
+
+/* Like a lone note, the thread fills its view zone. */
+.review-note-zone .review-note-thread > .review-note:last-child {
+  flex-grow: 1;
 }
 
 .review-note * {
@@ -1481,11 +1560,6 @@ body {
   border-top: 1px solid color-mix(in srgb, var(--accent-color), transparent 72%);
 }
 
-.review-note-btn {
-  padding: 4px 9px;
-  font-size: 11px;
-}
-
 .review-note-status {
   color: var(--text-primary);
   font-size: 11px;
@@ -1509,29 +1583,52 @@ body {
   color: var(--text-secondary);
 }
 
-.review-note-reply {
-  flex-basis: 100%;
+/* The shared comment form (comment-form.ts): new comments, edits, note
+   replies and discussion follow-ups, in both views. */
+.comment-form {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
-.review-note-reply-text {
+.comment-form h3 {
+  font-size: 13px;
+}
+
+.comment-form-text {
   width: 100%;
+  min-width: 0;
   min-height: 70px;
+  box-sizing: border-box;
   background: var(--bg-primary);
   color: var(--text-primary);
   border: 1px solid color-mix(in srgb, var(--accent-color), var(--border-color) 45%);
-  border-radius: 4px;
+  border-radius: 0;
   padding: 6px 8px;
   font-family: var(--font-sans);
   font-size: 12px;
   resize: vertical;
 }
 
-.review-note-reply-actions {
+.comment-form-autogrow {
+  resize: none;
+  overflow: hidden;
+}
+
+.comment-form .comment-error {
+  margin-bottom: 0;
+}
+
+.comment-form-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.inline-reply {
+  flex-basis: 100%;
 }
 
 .stacked-review-note-row .stacked-review-note-cell {
@@ -1561,6 +1658,19 @@ body {
   margin: 8px 0;
 }
 
+.stacked-review-note-row .review-note-thread {
+  height: auto;
+  margin: 8px 0;
+}
+
+.stacked-review-note-row .review-note-thread > .review-note {
+  margin: 0;
+}
+
+.stacked-review-note-row .review-note-thread > .review-note + .review-note {
+  margin-left: 24px;
+}
+
 .inline-comment-box {
   width: min(calc(80ch - 2px), calc(100vw - 32px));
   box-sizing: border-box;
@@ -1569,11 +1679,6 @@ body {
   box-shadow: var(--shadow-sm);
   padding: 10px;
   border-radius: 4px;
-}
-
-.inline-comment-box h3 {
-  font-size: 13px;
-  margin-bottom: 8px;
 }
 
 .comment-textarea {
@@ -1593,15 +1698,20 @@ body {
   box-sizing: border-box;
 }
 
-.comment-actions {
+/* Alternate actions (Discuss, Delete, Summarize) sit after Save/Cancel,
+   set apart by a small extra gap. */
+.comment-actions-alt {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 8px;
+  margin-left: 8px;
+}
+
+.save-hint {
+  margin-left: auto;
 }
 
 .shortcut-hint {
-  margin-right: auto;
   color: var(--text-secondary);
   font-size: 11px;
 }
@@ -2103,6 +2213,8 @@ body {
 #commit-strip {
   background: var(--bg-secondary);
   overflow-y: auto;
+  /* A short series shouldn't take the strip's whole share of the sidebar. */
+  max-height: max-content;
   flex-shrink: 0;
 }
 
@@ -2345,31 +2457,15 @@ body:not(.agent-attached) .discuss-hint {
 
 .discussion-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
 }
 
-.discussion-reply {
-  margin-top: 8px;
-}
-
-.discussion-reply-text {
-  width: 100%;
-  min-height: 80px;
-  box-sizing: border-box;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  padding: 8px;
-  font-family: var(--font-sans);
-  resize: vertical;
-}
-
-.discussion-reply-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 6px;
+/* Delete ends the thread for good, so it is set apart from Reply/Convert. */
+.discussion-delete-btn {
+  margin-left: 8px;
 }
 
 .agent-badge.busy::before {
@@ -2425,6 +2521,9 @@ body:not(.agent-attached) .discuss-hint {
   color: var(--text-primary);
   border: 1px solid var(--border-color);
   border-radius: 4px;
+}
+#agent-model-custom {
+  margin-top: -4px;
 }
 #agent-launch-error {
   color: var(--warning-color);
@@ -2601,6 +2700,7 @@ body:not(.agent-attached) .discuss-hint {
 }
 
 #commit-bar {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -2618,6 +2718,8 @@ body:not(.agent-attached) .discuss-hint {
 
 /* Fills the space left under the commit bar. */
 .commit-view {
+  padding: 16px;
+  overflow: auto;
   flex: 1;
   min-height: 0;
 }
@@ -2628,6 +2730,8 @@ body:not(.agent-attached) .discuss-hint {
   gap: 12px;
   min-width: 0;
   flex: 1;
+  /* As tall as a nav button, so the bar keeps its height without the series arrows. */
+  min-height: calc(12px * 1.2 + 8px);
 }
 
 #commit-bar-title {
@@ -2636,6 +2740,49 @@ body:not(.agent-attached) .discuss-hint {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+button#commit-bar-title {
+  font: inherit;
+  font-weight: 500;
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button#commit-bar-title::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 8px 2px 2px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+button#commit-bar-title[aria-expanded='true']::before {
+  transform: rotate(45deg);
+}
+
+button#commit-bar-title:hover {
+  color: var(--accent-color);
+  text-decoration: none;
+}
+
+#commit-message-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  max-height: 50vh;
+  overflow: auto;
+  padding: 12px 16px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-md);
 }
 
 #commit-bar-hash {

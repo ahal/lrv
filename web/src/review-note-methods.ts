@@ -1,4 +1,5 @@
-import { DiscussionError, type Discussion } from './discussions';
+import type { Discussion } from './discussions';
+import { openInlineReplyForm } from './comment-form';
 import type { CommentLine } from './comments';
 import { el } from './dom';
 import { appendLinkifiedText } from './linkify';
@@ -24,6 +25,9 @@ type InlineThread = {
   discussion?: boolean;
 };
 
+/** Space between the notes of a thread; matches `.review-note-thread` in app.css. */
+const REVIEW_NOTE_THREAD_GAP_PX = 6;
+
 export class ReviewNoteMethods {
   declare context: AppContext['context'];
   declare publishedNoteIds: Set<string>;
@@ -41,7 +45,10 @@ export class ReviewNoteMethods {
   declare isStacked: AppContext['isStacked'];
   declare renderStackedComments: AppContext['renderStackedComments'];
 
+  declare revealMonacoAnnotationLines: AppContext['revealMonacoAnnotationLines'];
+
   renderReviewNotes() {
+    this.revealMonacoAnnotationLines();
     this.renderMonacoReviewNotes();
     this.renderStackedReviewNotes();
   }
@@ -57,19 +64,26 @@ export class ReviewNoteMethods {
     }
 
     const notes: InlineThread[] = [
-      ...this.reviewNoteManager.getNotesForFile(file.path).map((note) => {
-        const node = this.buildReviewNoteNode(note);
+      ...this.reviewNoteManager.getThreadsForFile(file.path).map((thread) => {
+        const root = thread[0]!;
+        const node = this.buildReviewNoteThreadNode(thread);
+        const boxes = thread.length === 1 ? [node] : Array.from(node.children);
         return {
-          file: note.file,
-          line: note.line,
-          side: note.side,
+          file: root.file,
+          line: root.line,
+          side: root.side,
           height: () =>
-            this.reviewNoteHeightPx(acceptedBody(note)) +
-            (node.querySelector('.review-note-reply') ? 200 : 0) +
-            (node.querySelector('.review-note-original:not([hidden])')
-              ? this.reviewNoteHeightPx(note.body)
-              : 0),
-          hover: acceptedBody(note),
+            thread.reduce(
+              (total, note, idx) =>
+                total +
+                this.reviewNoteHeightPx(acceptedBody(note)) +
+                (boxes[idx]?.querySelector('.inline-reply') ? 200 : 0) +
+                (boxes[idx]?.querySelector('.review-note-original:not([hidden])')
+                  ? this.reviewNoteHeightPx(note.body)
+                  : 0),
+              REVIEW_NOTE_THREAD_GAP_PX * (thread.length - 1),
+            ),
+          hover: thread.map(acceptedBody).join('\n\n---\n\n'),
           node,
         };
       }),
@@ -87,10 +101,7 @@ export class ReviewNoteMethods {
               (total, body) => total + this.reviewNoteHeightPx(body.textContent || '') - 48,
               0,
             );
-            return Math.min(
-              460,
-              52 + entries + (node.querySelector('.discussion-reply') ? 200 : 0),
-            );
+            return Math.min(460, 52 + entries + (node.querySelector('.inline-reply') ? 200 : 0));
           },
           discussion: true,
         };
@@ -207,12 +218,13 @@ export class ReviewNoteMethods {
     container.querySelectorAll('.stacked-review-note-row').forEach((row) => row.remove());
 
     this.files.forEach((file) => {
-      const notes = this.reviewNoteManager.getNotesForFile(file.path);
-      notes.forEach((note) => this.insertStackedReviewNote(container, note));
+      const threads = this.reviewNoteManager.getThreadsForFile(file.path);
+      threads.forEach((thread) => this.insertStackedReviewNote(container, thread));
     });
   }
 
-  private insertStackedReviewNote(container: HTMLElement, note: ReviewNote) {
+  private insertStackedReviewNote(container: HTMLElement, thread: ReviewNote[]) {
+    const note = thread[0]!;
     const table = container.querySelector<HTMLTableElement>(
       `table[data-path="${CSS.escape(note.file)}"]`,
     );
@@ -246,11 +258,25 @@ export class ReviewNoteMethods {
     const spacerCell = note.side === 'new' ? oldCell : newCell;
     noteCell.className = 'stacked-review-note-cell';
     spacerCell.className = 'stacked-review-note-spacer';
-    noteCell.appendChild(this.buildReviewNoteNode(note));
+    noteCell.appendChild(this.buildReviewNoteThreadNode(thread));
     tr.append(oldCell, newCell);
 
     const next = targetRow.nextSibling;
     body.insertBefore(tr, next ?? null);
+  }
+
+  /** A host thread's notes in one box, each keeping its own actions. */
+  buildReviewNoteThreadNode(thread: ReviewNote[]) {
+    if (thread.length === 1) {
+      return this.buildReviewNoteNode(thread[0]!);
+    }
+    const box = el('div', { className: 'review-note-thread' });
+    for (const note of thread) {
+      const node = this.buildReviewNoteNode(note);
+      node.addEventListener('note-layout', () => box.dispatchEvent(new Event('note-layout')));
+      box.appendChild(node);
+    }
+    return box;
   }
 
   buildReviewNoteNode(note: ReviewNote) {
@@ -290,7 +316,7 @@ export class ReviewNoteMethods {
       original.hidden = true;
       appendLinkifiedText(original, note.body);
       const toggle = el('button', {
-        className: 'btn-secondary review-note-btn',
+        className: 'btn-secondary',
         text: 'Show original',
       });
       toggle.addEventListener('click', () => {
@@ -321,8 +347,9 @@ export class ReviewNoteMethods {
     }
 
     const foreignHost = isForeignHostNote(note, this.context.own_revisions);
+    const canReply = !this.reviewNoteManager.hasReply(note);
     const reply = el('button', {
-      className: `btn-secondary review-note-btn${foreignHost ? '' : ' review-note-reply-btn'}`,
+      className: `btn-secondary${foreignHost ? '' : ' review-note-reply-btn'}`,
       text: 'Reply',
     });
     reply.addEventListener('click', (event) => {
@@ -332,7 +359,9 @@ export class ReviewNoteMethods {
     });
 
     if (foreignHost) {
-      actions.appendChild(reply);
+      if (canReply) {
+        actions.appendChild(reply);
+      }
       return actions;
     }
 
@@ -348,7 +377,7 @@ export class ReviewNoteMethods {
               : 'Ignored',
         }),
       );
-      const undo = el('button', { className: 'btn-secondary review-note-btn', text: 'Undo' });
+      const undo = el('button', { className: 'btn-secondary', text: 'Undo' });
       undo.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -365,7 +394,7 @@ export class ReviewNoteMethods {
       return actions;
     }
 
-    const accept = el('button', { className: 'btn-primary review-note-btn', text: 'Accept' });
+    const accept = el('button', { className: 'btn-primary', text: 'Accept' });
     accept.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -373,7 +402,7 @@ export class ReviewNoteMethods {
     });
 
     const discuss = el('button', {
-      className: 'btn-secondary review-note-btn discuss-btn',
+      className: 'btn-secondary discuss-btn',
       text: 'Discuss',
     });
     discuss.addEventListener('click', (event) => {
@@ -382,7 +411,7 @@ export class ReviewNoteMethods {
       this.showReviewNoteReplyForm(actions, note, true);
     });
 
-    const ignore = el('button', { className: 'btn-secondary review-note-btn', text: 'Ignore' });
+    const ignore = el('button', { className: 'btn-secondary', text: 'Ignore' });
     ignore.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -393,140 +422,69 @@ export class ReviewNoteMethods {
     if ((note.origin ?? 'agent') === 'agent') {
       actions.appendChild(this.buildReviewNoteEditButton(actions, note));
     }
-    actions.append(ignore, reply, discuss);
+    actions.append(ignore);
+    if (canReply) {
+      actions.appendChild(reply);
+    }
+    actions.appendChild(discuss);
     return actions;
   }
 
   private buildReviewNoteEditButton(actions: HTMLElement, note: ReviewNote) {
-    const edit = el('button', { className: 'btn-secondary review-note-btn', text: 'Edit' });
+    const edit = el('button', { className: 'btn-secondary', text: 'Edit' });
     edit.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (actions.querySelector('.review-note-reply')) {
-        return;
-      }
       const targetEditor = this.isStacked
         ? null
         : note.side === 'old'
           ? this.editor?.getOriginalEditor()
           : this.editor?.getModifiedEditor();
       const scrollTop = targetEditor?.getScrollTop();
-      const restoreScroll = () => {
-        if (targetEditor && scrollTop !== undefined) {
-          targetEditor.setScrollTop(scrollTop);
-        }
-      };
-      const form = el('div', { className: 'review-note-reply' });
-      const textarea = el('textarea', { className: 'review-note-reply-text' });
-      textarea.value = acceptedBody(note);
-      const controls = el('div', { className: 'review-note-reply-actions' });
-      const accept = el('button', { className: 'btn-primary review-note-btn', text: 'Accept' });
-      const cancel = el('button', { className: 'btn-secondary review-note-btn', text: 'Cancel' });
-      const save = () => {
-        const text = textarea.value.trim();
-        if (!text) {
-          textarea.focus();
-          return;
-        }
-        this.reviewNoteManager.updateNote(note, { disposition: 'accepted', accepted_body: text });
-        restoreScroll();
-      };
-      accept.addEventListener('click', save);
-      textarea.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault();
-          event.stopPropagation();
-          save();
-        }
+      openInlineReplyForm(actions, {
+        submitLabel: 'Accept',
+        value: acceptedBody(note),
+        onSubmit: (text) =>
+          this.reviewNoteManager.updateNote(note, { disposition: 'accepted', accepted_body: text }),
+        onLayout: () => actions.closest('.review-note')?.dispatchEvent(new Event('note-layout')),
+        onClose: () => {
+          if (targetEditor && scrollTop !== undefined) {
+            targetEditor.setScrollTop(scrollTop);
+          }
+        },
       });
-      cancel.addEventListener('click', () => {
-        form.remove();
-        actions.closest('.review-note')?.dispatchEvent(new Event('note-layout'));
-        restoreScroll();
-      });
-      controls.append(accept, cancel);
-      form.append(textarea, controls);
-      actions.appendChild(form);
-      actions.closest('.review-note')?.dispatchEvent(new Event('note-layout'));
-      textarea.focus();
     });
     return edit;
   }
 
   private showReviewNoteReplyForm(actions: HTMLElement, note: ReviewNote, discuss = false) {
-    if (actions.querySelector('.review-note-reply')) {
-      return;
-    }
-
-    const form = el('div', { className: 'review-note-reply' });
-    const textarea = el('textarea', {
-      className: 'review-note-reply-text',
-      attrs: { placeholder: discuss ? 'Question about this note...' : 'Reply to this note...' },
-    });
-    const controls = el('div', { className: 'review-note-reply-actions' });
-    const save = el('button', {
-      className: 'btn-primary review-note-btn',
-      text: discuss ? 'Discuss' : 'Queue',
-    });
-    const error = el('div', { className: 'comment-error' });
-    error.hidden = true;
-    const cancel = el('button', { className: 'btn-secondary review-note-btn', text: 'Cancel' });
-
-    save.addEventListener('click', async (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const instruction = textarea.value.trim();
-      if (!instruction) {
-        textarea.focus();
-        return;
-      }
-      if (save.disabled) {
-        return;
-      }
-      save.disabled = true;
-      error.hidden = true;
-      try {
-        if (discuss) {
-          await this.discussionManager.send({
-            file: note.file,
-            line: note.line,
-            side: note.side,
-            body: instruction,
-            ...(note.commit_idx === undefined ? {} : { commit_idx: note.commit_idx }),
-            note: replyTarget(note),
-          });
-        } else {
-          this.queueReviewNoteForAgent(note, instruction);
+    openInlineReplyForm(actions, {
+      submitLabel: discuss ? 'Discuss' : 'Reply',
+      placeholder: discuss ? 'Question about this note...' : 'Reply to this note...',
+      onSubmit: async (reply) => {
+        if (!discuss) {
+          this.addReviewNoteReply(note, reply);
+          return;
         }
-        form.remove();
-      } catch (err) {
-        error.textContent =
-          err instanceof DiscussionError && err.status === 409
-            ? 'No agent is listening any more'
-            : 'Failed to send discussion. Try again.';
-        error.hidden = false;
-      } finally {
-        save.disabled = false;
-      }
+        await this.discussionManager.send({
+          file: note.file,
+          line: note.line,
+          side: note.side,
+          body: reply,
+          ...(note.commit_idx === undefined ? {} : { commit_idx: note.commit_idx }),
+          note: replyTarget(note),
+        });
+      },
+      onLayout: () => actions.closest('.review-note')?.dispatchEvent(new Event('note-layout')),
     });
-    cancel.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      form.remove();
-    });
-
-    controls.append(save, cancel);
-    form.append(error, textarea, controls);
-    actions.appendChild(form);
-    textarea.focus();
   }
 
-  private queueReviewNoteForAgent(note: ReviewNote, instruction: string) {
+  private addReviewNoteReply(note: ReviewNote, reply: string) {
     const comment: ReviewComment = {
       file: note.file,
       line: note.line,
       side: note.side,
-      body: instruction,
+      body: reply,
       in_reply_to: replyTarget(note),
     };
     this.commentManager.addComment(

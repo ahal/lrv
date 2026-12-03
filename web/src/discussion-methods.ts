@@ -1,17 +1,23 @@
 import { el } from './dom';
 import { appendLinkifiedText } from './linkify';
 import { commentEndLine, commentLineLabel } from './comments';
-import { DiscussionError, type Discussion } from './discussions';
+import type { Discussion } from './discussions';
+import { openInlineReplyForm } from './comment-form';
 import type { AppContext } from './types/app';
 
 export class DiscussionMethods {
   declare discussionManager: AppContext['discussionManager'];
   declare reviewNoteManager: AppContext['reviewNoteManager'];
+  declare openCommitDiscussionDraft: AppContext['openCommitDiscussionDraft'];
   declare isStacked: AppContext['isStacked'];
   declare showCommentDialog: AppContext['showCommentDialog'];
   declare showStackedDiscussionDraft: AppContext['showStackedDiscussionDraft'];
   declare discardStackedDiscussionDraft: AppContext['discardStackedDiscussionDraft'];
   declare currentWidget: AppContext['currentWidget'];
+  declare currentFileIsCommit: AppContext['currentFileIsCommit'];
+  declare files: AppContext['files'];
+  declare loadFile: AppContext['loadFile'];
+  declare revealLineInStacked: AppContext['revealLineInStacked'];
 
   deleteDiscussion(root: Discussion): Promise<void> {
     return this.discussionManager.delete(root.id, () => {
@@ -68,72 +74,24 @@ export class DiscussionMethods {
       box.appendChild(node);
     }
     const reply = el('button', {
-      className: 'btn-secondary discussion-reply-btn',
+      className: 'btn-primary discussion-reply-btn',
       text: 'Reply',
     });
-    reply.addEventListener('click', () => {
-      if (box.querySelector('.discussion-reply')) {
-        return;
-      }
-      const form = el('div', { className: 'discussion-reply' });
-      const textarea = el('textarea', {
-        className: 'discussion-reply-text',
-        attrs: { placeholder: 'Follow up with the agent...' },
-      });
-      const controls = el('div', { className: 'discussion-reply-actions' });
-      const send = el('button', { className: 'btn-primary', text: 'Send' });
-      const cancel = el('button', { className: 'btn-secondary', text: 'Cancel' });
-      const error = el('div', { className: 'comment-error' });
-      error.hidden = true;
-      const resize = () => {
-        box.dispatchEvent(new Event('discussion-layout'));
-        box.scrollTop = box.scrollHeight;
-      };
-      const close = () => {
-        form.remove();
-        reply.hidden = false;
-        resize();
-      };
-      const submit = async () => {
-        const body = textarea.value.trim();
-        if (!body || send.disabled) {
-          textarea.focus();
-          return;
-        }
-        send.disabled = true;
-        error.hidden = true;
-        try {
-          await this.discussionManager.send({ thread_id: root.id, body });
-        } catch (err) {
-          error.textContent =
-            err instanceof DiscussionError && err.status === 409
-              ? 'No agent is listening any more'
-              : 'Failed to send discussion';
-          error.hidden = false;
-          send.disabled = false;
-          resize();
-        }
-      };
-      send.addEventListener('click', () => void submit());
-      cancel.addEventListener('click', close);
-      textarea.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          close();
-        } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault();
-          void submit();
-        }
-      });
-      controls.append(send, cancel);
-      form.append(textarea, error, controls);
-      box.appendChild(form);
-      reply.hidden = true;
-      resize();
-      textarea.focus();
-    });
     const actions = el('div', { className: 'discussion-actions' });
+    const layout = () => {
+      box.dispatchEvent(new Event('discussion-layout'));
+      box.scrollTop = box.scrollHeight;
+    };
+    reply.addEventListener('click', () =>
+      openInlineReplyForm(actions, {
+        submitLabel: 'Reply',
+        placeholder: 'Follow up with the agent...',
+        onSubmit: async (body) => {
+          await this.discussionManager.send({ thread_id: root.id, body });
+        },
+        onLayout: layout,
+      }),
+    );
     const deleteButton = el('button', {
       className: 'btn-danger discussion-delete-btn',
       text: 'Delete',
@@ -157,8 +115,22 @@ export class DiscussionMethods {
       className: 'btn-secondary discussion-convert-btn',
       text: 'Convert',
     });
-    convert.addEventListener('click', () => {
-      if (this.isStacked) {
+    convert.addEventListener('click', async () => {
+      if (this.currentFileIsCommit && root.file !== '(commit)') {
+        const index = this.files.findIndex((file) => file.path === root.file);
+        if (index < 0) {
+          return;
+        }
+        const line = commentEndLine(root);
+        if (this.isStacked) {
+          await this.revealLineInStacked(index, root.side, line);
+        } else {
+          await this.loadFile(index, { side: root.side, line });
+        }
+      }
+      if (root.file === '(commit)') {
+        this.openCommitDiscussionDraft(root);
+      } else if (this.isStacked) {
         this.showStackedDiscussionDraft(root);
       } else {
         this.showCommentDialog(root.file, root.line, commentEndLine(root), root.side, root);

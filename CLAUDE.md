@@ -30,18 +30,18 @@ Assets embedded at compile time via `rust_embed`. `build.rs` hashes assets → w
 
 ## Dual Implementations — Keep in Sync
 
-Comment form has two independent implementations:
+Comment forms are built by `comment-form.ts` but hosted in two places:
 - `comments-ui-methods.ts` — Monaco diff view
 - `stacked-view-methods.ts` — stacked table view
 
 Discuss (button + Mod+Alt+Enter, shown via `body.agent-attached`) and Convert mode (`discussion` argument: Summarize, delete-on-save) belong in both forms; discussions render from `discussionManager`, never `commentManager`.
-Any comment UX change (shortcuts, edit, delete, validation) must go in both.
+Shared behaviour (shortcuts, validation, errors) lives in `comment-form.ts`; which actions a form offers must match in both hosts.
 
 ## Key Behaviours
 
 - **Live updates**: `/api/events` (SSE) sends `notes` when notes are added and `agent` `{attached, busy, launch, error?}` when agent presence changes. The page merges new notes, keeping dispositions, and waits while a Reply form is open.
 - **Agent channel**: the agent long-polls `GET /api/agent/events` with the bearer token. It counts as attached while a poll is open or within `LRV_AGENT_LEASE_SECS` (default 300) of its last poll or note write. Events are queued in memory; on shutdown pending polls return `ended: true`. Attached agents handle discussions and review requests, never the final review. Agent endpoints return 403 in public mode (`--public`/`0.0.0.0`, not `--tailscale`) and 409 without an attached agent.
-- **Connect Agent**: `POST /api/agent/launch` starts Claude or Codex with a self-contained prompt, private per-commit diff files and a log. Its output is teed to the log and to stderr with an `[agent] ` prefix; Claude's `stream-json` events are condensed by `summarize_event`. Shutdown kills a child that doesn't exit within a short grace period and removes the temporary files.
+- **Connect Agent**: `GET /api/agent/models` offers Claude aliases and a process-cached Codex catalog from `codex debug models` (5s timeout, free-text fallback on failure); the popover preserves CLI defaults and custom model IDs. `POST /api/agent/launch` starts Claude or Codex with a self-contained prompt, private per-commit diff files and a log. Its output is teed to the log and to stderr with an `[agent] ` prefix; Claude's `stream-json` events are condensed by `summarize_event`. Shutdown kills a child that doesn't exit within a short grace period and removes the temporary files.
 - **Request Review**: `POST /api/agent/review` `{commit_idx}` queues a `review_request` for one commit, only while an agent is attached.
 - **Discussions**: `POST /api/discussions` queues a thread for the agent, which replies with notes carrying `discussion_id`. Discussions live only in the agent channel and never enter comments, drafts, Finish or Publish. Convert turns a thread into a normal comment: Summarize asks the agent for a hidden `summary: true` reply that fills the textarea, and Save deletes the thread before adding the comment.
 - **Agent discovery**: each running review advertises its root, PID, URL and token in `LRV_SERVER_DIR` (default: runtime/cache dir under `lrv/servers`), keyed by an FNV64 hash of the root. Files are 0600 and removed on shutdown, including Ctrl-C and SIGTERM, only if this process still owns them.
@@ -51,10 +51,10 @@ Any comment UX change (shortcuts, edit, delete, validation) must go in both.
 - **jj**: `diff.rs` parses `Change ID:` from `jj show --git` for stable draft keys. For a series, files are fetched at the parent of the bottom commit and each commit's hunks applied forward, so the revset need not end at `@`.
 - **Added-file dimming**: `file-added-view` / `stacked-file-added` dim only entirely new files, using `color-mix()` so it works with any theme.
 - **GitHub PRs**: detection asks `gh` for the open PRs of every commit; a commit in several PRs belongs to the lowest number, and PR-level notes go on the PR's last commit. The commit strip groups contiguous commits under PR headers.
-- **Phabricator publishing**: `check_diff_matches` compares Git blob ids from the local `index` lines with blobs hashed from `differential.querydiffs` hunks, so base commit and diff algorithm don't matter. `differential.createcomment` with `attach_inlines` attaches *every* pending draft, so `PublishProgress` tracks how far a publish got and a retry resumes without duplicating drafts. Conduit quirks: `isNewFile` must be `1`/`0`, and `lineLength` counts lines *after* the first.
+- **Phabricator publishing**: `check_diff_matches` compares Git blob ids from the local `index` lines with blobs hashed from `differential.querydiffs` hunks, so base commit and diff algorithm don't matter. Inlines, comment and verdict go in one `differential.revision.edit`, which fails as a whole. Host notes' `id` is the comment PHID, so a reply publishes as a threaded `replyToCommentPHID` inline.
 - **Phabricator review status**: `my_review` (`waiting`/`done`/`none`), `via_group` and pending reviewer counts come from the reviewers attachment and a viewer `responsiblePHIDs` search; project names and membership are not fetched. The series strip marks reviews waiting on you with an eye icon and shows each revision's status on the meta line; the summary line's link jumps to the next waiting one.
-- **Note actions**: Accept/Ignore/Reply (Discuss while an agent is attached; only Reply on host notes of revisions you don't own). Accept and Ignore are persisted dispositions; Finish turns accepted notes into empty-body `in_reply_to` entries.
-- **Commit messages**: the sidebar's Commit message row opens a commentable message per commit; overall feedback goes in the Finish dialog.
+- **Note actions**: Accept/Ignore/Reply (Discuss while an agent is attached; only Reply on host notes of revisions you don't own; no Reply on a host note another note's `reply_to` names). Phabricator notes carry `dateCreated` as `date` and are listed oldest first per location. Accept and Ignore are persisted dispositions; Finish turns accepted notes into empty-body `in_reply_to` entries.
+- **Commit messages**: the commit bar title expands the commentable message; the sidebar's Overview row summarizes the commit's comments and agent notes, with host notes in their own section; overall feedback goes in the Finish dialog.
 - **Collapsed sidebar**: hides everything except the collapse button, which reopens it.
 
 ## CLI Flags
@@ -77,7 +77,7 @@ Any comment UX change (shortcuts, edit, delete, validation) must go in both.
 ## Review Notes Schema
 
 Required: `file`, `line` (int or `[start, end]`), `side` (`"new"`/`"old"`), `body`.
-Optional: `origin` (`"agent"` by default, omitted when default; `"host"` for human notes imported from GitHub or Phabricator), `id`, `author`, `date`, `source_url`, `commit_idx`, `read_only` (note is shown without Accept/Ignore/Reply-or-Discuss), `discussion_id`, `summary` (boolean, valid only with `discussion_id`; hidden summary for Convert). A note with `discussion_id` is an agent reply accepted only by a running review (`--add-notes` / POST /api/review-notes): it must name a root discussion, is moved to its location, becomes read-only, gets a server-stamped `date` and (if no `id`) a unique id, and renders inside the thread.
+Optional: `origin` (`"agent"` by default, omitted when default; `"host"` for human notes imported from GitHub or Phabricator), `id`, `author`, `date`, `source_url`, `commit_idx`, `read_only` (note is shown without Accept/Ignore/Reply-or-Discuss), `reply_to` (id of the host note this one answers; only an unanswered host note offers Reply), `discussion_id`, `summary` (boolean, valid only with `discussion_id`; hidden summary for Convert). A note with `discussion_id` is an agent reply accepted only by a running review (`--add-notes` / POST /api/review-notes): it must name a root discussion, is moved to its location, becomes read-only, gets a server-stamped `date` and (if no `id`) a unique id, and renders inside the thread.
 A running review rejects the whole batch (400, one reason per note) when a non-`(commit)` note names a file outside its commit's diff or lacks `commit_idx` in a multi-commit series (`note_location_error`), since such notes can't be placed. Any line of a file in the diff is accepted; both views can expand unchanged context.
 Notes without `id` get one derived from their content (`assign_note_ids`), so ids alone decide which notes are the same, on the server and in the browser.
 Commit-message-level: `file: "(commit)"`, `line: 1`, `side: "new"`.

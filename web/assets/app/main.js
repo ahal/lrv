@@ -515,8 +515,41 @@ var ReviewNoteManager = class {
 	getNotes() {
 		return this.notes.filter((n) => !n.discussion_id);
 	}
+	/** Whether a note has been answered; a host thread only takes a reply to its newest note. */
+	hasReply(note) {
+		return note.id !== void 0 && this.notes.some((other) => other.reply_to === note.id);
+	}
 	getNotesForFile(file) {
-		return this.notes.filter((n) => !n.discussion_id && n.file === file && (this.currentCommitIdx === null || n.commit_idx === this.currentCommitIdx));
+		return this.getNotesForCommit().filter((note) => note.file === file);
+	}
+	getNotesForCommit() {
+		return this.notes.filter((note) => !note.discussion_id && (this.currentCommitIdx === null || note.commit_idx === this.currentCommitIdx));
+	}
+	/**
+	* A file's notes grouped into threads: each thread starts with the note it grew from, followed
+	* by its replies in order. Notes keep the order of their first note otherwise.
+	*/
+	getThreadsForFile(file) {
+		const notes = this.getNotesForFile(file);
+		const byId = new Map(notes.flatMap((note) => note.id ? [[note.id, note]] : []));
+		const rootOf = (note) => {
+			const seen = /* @__PURE__ */ new Set([note]);
+			let current = note;
+			for (;;) {
+				const parent = current.reply_to ? byId.get(current.reply_to) : void 0;
+				if (!parent || seen.has(parent)) return current;
+				seen.add(parent);
+				current = parent;
+			}
+		};
+		const threads = /* @__PURE__ */ new Map();
+		for (const note of notes) {
+			const root = rootOf(note);
+			const thread = threads.get(root) ?? [];
+			threads.set(root, thread);
+			if (note !== root) thread.push(note);
+		}
+		return [...threads].map(([root, replies]) => [root, ...replies]);
 	}
 	getDiscussionReplies(discussionId) {
 		return this.notes.filter((n) => n.discussion_id === discussionId && !n.summary);
@@ -637,10 +670,13 @@ var CommentManager = class {
 		return this.comments.filter((c) => c.file === file && (this.currentCommitIdx === null || c.commit_idx === this.currentCommitIdx));
 	}
 	getCommentsForFileIndexed(file) {
+		return this.getCommentsForCommitIndexed().filter(({ comment }) => comment.file === file);
+	}
+	getCommentsForCommitIndexed() {
 		return this.comments.map((comment, index) => ({
 			comment,
 			index
-		})).filter(({ comment: c }) => c.file === file && (this.currentCommitIdx === null || c.commit_idx === this.currentCommitIdx));
+		})).filter(({ comment }) => this.currentCommitIdx === null || comment.commit_idx === this.currentCommitIdx);
 	}
 	onChange(listener) {
 		this.listeners.push(listener);
@@ -690,8 +726,11 @@ var DiscussionManager = class {
 	getOpenThreadCount() {
 		return this.discussions.filter((d) => !d.thread_id).length;
 	}
+	getForCommit() {
+		return this.discussions.filter((d) => !d.thread_id && (this.currentCommitIdx === null || d.commit_idx === this.currentCommitIdx));
+	}
 	getForFile(file) {
-		return this.discussions.filter((d) => !d.thread_id && d.file === file && (this.currentCommitIdx === null || d.commit_idx === this.currentCommitIdx));
+		return this.getForCommit().filter((d) => d.file === file);
 	}
 	getFollowUps(rootId) {
 		return this.discussions.filter((d) => d.thread_id === rootId && !d.summarize);
@@ -802,6 +841,9 @@ function launchAgent(request) {
 		body: JSON.stringify(request)
 	});
 }
+function fetchAgentModels() {
+	return fetchJSON("/api/agent/models");
+}
 //#endregion
 //#region web/src/connect-agent-methods.ts
 const storageKey = "lrv.connect-agent";
@@ -832,34 +874,86 @@ var ConnectAgentMethods = class {
 		const form = $$1("#connect-agent-form");
 		const provider = $$1("#agent-provider");
 		const model = $$1("#agent-model");
+		const customModel = $$1("#agent-model-custom");
 		const effort = $$1("#agent-effort");
+		const customEffort = $$1("#agent-effort-custom");
+		let catalogs = {
+			claude: null,
+			codex: null
+		};
+		let catalogRequest;
 		const error = $$1("#agent-launch-error");
 		const submit = $$1("#agent-launch-submit");
 		try {
 			const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
 			if (saved) {
 				provider.value = saved.provider === "codex" ? "codex" : "claude";
-				model.value = typeof saved.model === "string" ? saved.model : "";
-				effort.value = typeof saved.effort === "string" ? saved.effort : "";
+				customModel.value = typeof saved.model === "string" ? saved.model : "";
+				customEffort.value = typeof saved.effort === "string" ? saved.effort : "";
 			}
 		} catch {}
 		const values = () => ({
 			provider: provider.value,
-			model: model.value.trim(),
-			effort: effort.value.trim()
+			model: (model.value === "__custom__" ? customModel.value : model.value).trim(),
+			effort: (effort.hidden ? customEffort.value : effort.value).trim()
 		});
+		const fillEfforts = (selected) => {
+			const catalog = catalogs[provider.value];
+			effort.hidden = catalog === null;
+			customEffort.hidden = catalog !== null;
+			customEffort.disabled = catalog !== null;
+			if (!catalog) {
+				customEffort.value = selected;
+				return;
+			}
+			const chosen = catalog.models.find((entry) => entry.id === model.value);
+			const efforts = chosen?.efforts ?? [...new Set(catalog.models.flatMap((entry) => entry.efforts))];
+			effort.replaceChildren(new Option("default", ""));
+			for (const value of efforts) effort.add(new Option(value + (value === chosen?.default_effort ? " (default)" : ""), value));
+			effort.value = efforts.includes(selected) ? selected : "";
+		};
+		const fillModels = (selected, selectedEffort) => {
+			const catalog = catalogs[provider.value];
+			model.replaceChildren(...catalog ? [new Option("default", "")] : []);
+			for (const entry of catalog?.models ?? []) model.add(new Option(entry.label, entry.id));
+			model.add(new Option("Custom…", "__custom__"));
+			const known = catalog?.models.some((entry) => entry.id === selected);
+			model.value = !catalog || selected && !known ? "__custom__" : selected;
+			customModel.value = known ? "" : selected;
+			customModel.hidden = model.value !== "__custom__";
+			customModel.disabled = customModel.hidden;
+			fillEfforts(selectedEffort);
+		};
+		fillModels(customModel.value, customEffort.value);
 		const save = () => {
 			try {
 				localStorage.setItem(storageKey, JSON.stringify(values()));
 			} catch {}
 		};
-		form.addEventListener("input", save);
+		provider.addEventListener("change", () => {
+			const previous = values();
+			fillModels(previous.model, previous.effort);
+		});
+		model.addEventListener("change", () => {
+			customModel.hidden = model.value !== "__custom__";
+			customModel.disabled = customModel.hidden;
+			fillEfforts(values().effort);
+		});
+		form.addEventListener("input", (event) => {
+			if (event.target !== model && event.target !== provider) save();
+		});
 		form.addEventListener("change", save);
 		const open = (message) => {
 			popover.hidden = false;
 			options.setAttribute("aria-expanded", "true");
 			error.textContent = message;
 			provider.focus();
+			catalogRequest ??= fetchAgentModels().then((result) => {
+				const current = values();
+				catalogs = result;
+				fillModels(current.model, current.effort);
+				save();
+			}).catch(() => {});
 		};
 		const close = () => {
 			popover.hidden = true;
@@ -998,6 +1092,157 @@ function linkifyText(text) {
 	return fragment;
 }
 //#endregion
+//#region web/src/platform.ts
+const IS_MAC = navigator.platform.toUpperCase().indexOf("MAC") >= 0;
+const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
+//#endregion
+//#region web/src/comment-form.ts
+const errorText = (err, failure) => {
+	if (err instanceof DiscussionError && err.status === 409) return "No agent is listening any more";
+	if (failure) return failure;
+	return err instanceof Error && err.message ? err.message : "Something went wrong. Try again.";
+};
+function buildCommentForm(options) {
+	const root = el("div", { className: `comment-form ${options.className}` });
+	const title = options.title ? el("h3", { text: options.title }) : null;
+	const textarea = el("textarea", {
+		className: `comment-form-text${options.autoGrow ? " comment-form-autogrow" : ""}`,
+		attrs: { placeholder: options.placeholder }
+	});
+	textarea.value = options.value ?? "";
+	const error = el("div", { className: "comment-error" });
+	error.textContent = options.error ?? "";
+	error.hidden = !options.error;
+	const layout = () => options.onLayout?.();
+	const resize = () => {
+		if (options.autoGrow) {
+			textarea.style.height = "auto";
+			textarea.style.height = `${textarea.scrollHeight}px`;
+		}
+		layout();
+	};
+	const button = (action, extra) => {
+		const node = el("button", {
+			className: `btn-${action.variant ?? "secondary"} ${extra} ${action.className ?? ""}`.trim(),
+			text: action.busy ? action.busyLabel ?? action.label : action.label,
+			attrs: { disabled: action.busy }
+		});
+		const run = async () => {
+			const text = textarea.value.trim();
+			if ((action.needsText ?? true) && !text) {
+				textarea.focus();
+				return;
+			}
+			if (node.disabled) return;
+			node.disabled = true;
+			if (action.busyLabel) node.textContent = action.busyLabel;
+			error.hidden = true;
+			try {
+				await action.run(text);
+			} catch (err) {
+				error.textContent = errorText(err, action.failure);
+				error.hidden = false;
+			} finally {
+				node.disabled = false;
+				node.textContent = action.label;
+				layout();
+			}
+		};
+		node.addEventListener("click", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			run();
+		});
+		return {
+			node,
+			run
+		};
+	};
+	const submit = button({
+		variant: "primary",
+		...options.submit
+	}, "save-btn");
+	const cancel = el("button", {
+		className: "btn-secondary cancel-btn",
+		text: "Cancel"
+	});
+	cancel.addEventListener("click", (event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		options.onCancel();
+	});
+	const alternatives = (options.alternatives ?? []).map((action) => ({
+		action,
+		...button(action, "")
+	}));
+	const altShortcut = alternatives.find(({ action }) => action.altShortcut);
+	const hints = alternatives.flatMap(({ action }) => action.altShortcut ? [el("span", {
+		className: "shortcut-hint discuss-hint",
+		text: action.altShortcut.hint
+	})] : []);
+	textarea.addEventListener("input", () => {
+		options.onInput?.(textarea.value);
+		if (options.autoGrow) resize();
+	});
+	textarea.addEventListener("keydown", (event) => {
+		if (event.key === "Escape") {
+			event.preventDefault();
+			event.stopPropagation();
+			options.onCancel();
+		} else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+			event.preventDefault();
+			event.stopPropagation();
+			if (!event.altKey) submit.run();
+			else if (altShortcut?.action.altShortcut?.enabled()) altShortcut.run();
+		}
+	});
+	const alt = alternatives.length ? el("div", { className: "comment-actions-alt" }, [...alternatives.map(({ node }) => node), ...hints]) : null;
+	root.append(...title ? [title] : [], textarea, error, el("div", { className: "comment-form-actions" }, [
+		submit.node,
+		cancel,
+		alt,
+		el("span", {
+			className: "shortcut-hint save-hint",
+			text: `${MOD_KEY_LABEL}+Enter to ${options.submit.label.toLowerCase()}`
+		})
+	]));
+	return {
+		root,
+		textarea,
+		resize,
+		setValue: (text) => {
+			textarea.value = text;
+			options.onInput?.(text);
+			resize();
+		}
+	};
+}
+function openInlineReplyForm(container, options) {
+	if (container.querySelector(":scope > .inline-reply")) return;
+	const close = () => {
+		form.root.remove();
+		options.onLayout();
+		options.onClose?.();
+	};
+	const form = buildCommentForm({
+		className: "inline-reply",
+		placeholder: options.placeholder,
+		value: options.value,
+		submit: {
+			label: options.submitLabel,
+			run: async (text) => {
+				await options.onSubmit(text);
+				close();
+			}
+		},
+		onCancel: close,
+		onLayout: options.onLayout
+	});
+	container.appendChild(form.root);
+	options.onLayout();
+	form.textarea.focus();
+}
+//#endregion
 //#region web/src/discussion-methods.ts
 var DiscussionMethods = class {
 	deleteDiscussion(root) {
@@ -1056,76 +1301,25 @@ var DiscussionMethods = class {
 			box.appendChild(node);
 		}
 		const reply = el("button", {
-			className: "btn-secondary discussion-reply-btn",
+			className: "btn-primary discussion-reply-btn",
 			text: "Reply"
 		});
-		reply.addEventListener("click", () => {
-			if (box.querySelector(".discussion-reply")) return;
-			const form = el("div", { className: "discussion-reply" });
-			const textarea = el("textarea", {
-				className: "discussion-reply-text",
-				attrs: { placeholder: "Follow up with the agent..." }
-			});
-			const controls = el("div", { className: "discussion-reply-actions" });
-			const send = el("button", {
-				className: "btn-primary",
-				text: "Send"
-			});
-			const cancel = el("button", {
-				className: "btn-secondary",
-				text: "Cancel"
-			});
-			const error = el("div", { className: "comment-error" });
-			error.hidden = true;
-			const resize = () => {
-				box.dispatchEvent(new Event("discussion-layout"));
-				box.scrollTop = box.scrollHeight;
-			};
-			const close = () => {
-				form.remove();
-				reply.hidden = false;
-				resize();
-			};
-			const submit = async () => {
-				const body = textarea.value.trim();
-				if (!body || send.disabled) {
-					textarea.focus();
-					return;
-				}
-				send.disabled = true;
-				error.hidden = true;
-				try {
-					await this.discussionManager.send({
-						thread_id: root.id,
-						body
-					});
-				} catch (err) {
-					error.textContent = err instanceof DiscussionError && err.status === 409 ? "No agent is listening any more" : "Failed to send discussion";
-					error.hidden = false;
-					send.disabled = false;
-					resize();
-				}
-			};
-			send.addEventListener("click", () => void submit());
-			cancel.addEventListener("click", close);
-			textarea.addEventListener("keydown", (event) => {
-				if (event.key === "Escape") {
-					event.preventDefault();
-					event.stopPropagation();
-					close();
-				} else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-					event.preventDefault();
-					submit();
-				}
-			});
-			controls.append(send, cancel);
-			form.append(textarea, error, controls);
-			box.appendChild(form);
-			reply.hidden = true;
-			resize();
-			textarea.focus();
-		});
 		const actions = el("div", { className: "discussion-actions" });
+		const layout = () => {
+			box.dispatchEvent(new Event("discussion-layout"));
+			box.scrollTop = box.scrollHeight;
+		};
+		reply.addEventListener("click", () => openInlineReplyForm(actions, {
+			submitLabel: "Reply",
+			placeholder: "Follow up with the agent...",
+			onSubmit: async (body) => {
+				await this.discussionManager.send({
+					thread_id: root.id,
+					body
+				});
+			},
+			onLayout: layout
+		}));
 		const deleteButton = el("button", {
 			className: "btn-danger discussion-delete-btn",
 			text: "Delete"
@@ -1148,8 +1342,19 @@ var DiscussionMethods = class {
 			className: "btn-secondary discussion-convert-btn",
 			text: "Convert"
 		});
-		convert.addEventListener("click", () => {
-			if (this.isStacked) this.showStackedDiscussionDraft(root);
+		convert.addEventListener("click", async () => {
+			if (this.currentFileIsCommit && root.file !== "(commit)") {
+				const index = this.files.findIndex((file) => file.path === root.file);
+				if (index < 0) return;
+				const line = commentEndLine(root);
+				if (this.isStacked) await this.revealLineInStacked(index, root.side, line);
+				else await this.loadFile(index, {
+					side: root.side,
+					line
+				});
+			}
+			if (root.file === "(commit)") this.openCommitDiscussionDraft(root);
+			else if (this.isStacked) this.showStackedDiscussionDraft(root);
 			else this.showCommentDialog(root.file, root.line, commentEndLine(root), root.side, root);
 		});
 		actions.append(reply, convert, deleteButton);
@@ -1171,7 +1376,7 @@ function startLiveEvents(app) {
 	const merge = () => {
 		timer = null;
 		if (!pending) return;
-		if (document.querySelector(".review-note-reply, .discussion-reply")) {
+		if (document.querySelector(".inline-reply")) {
 			timer = setTimeout(merge, 500);
 			return;
 		}
@@ -10973,12 +11178,18 @@ var FileListMethods = class {
 			});
 		}
 	}
+	selectingFileTreePath;
 	selectFileTreePath(path) {
 		const tree = this.fileTree;
 		if (!tree) return;
-		for (const selectedPath of tree.getSelectedPaths()) if (selectedPath !== path) tree.getItem(selectedPath)?.deselect();
-		tree.getItem(path)?.select();
-		tree.focusPath(path);
+		this.selectingFileTreePath = true;
+		try {
+			for (const selectedPath of tree.getSelectedPaths()) if (selectedPath !== path) tree.getItem(selectedPath)?.deselect();
+			tree.getItem(path)?.select();
+			tree.focusPath(path);
+		} finally {
+			this.selectingFileTreePath = false;
+		}
 	}
 	renderFileList() {
 		const list = document.getElementById("file-list");
@@ -11035,7 +11246,7 @@ var FileListMethods = class {
 				const selected = paths[0];
 				if (!selected) return;
 				const index = pathToIndex.get(selected);
-				if (index === void 0) return;
+				if (index === void 0 || this.selectingFileTreePath) return;
 				if (this.isStacked) this.scrollToFileInStacked(index);
 				else this.loadFile(index);
 			},
@@ -11066,12 +11277,12 @@ var FileListMethods = class {
 			className: `tree-row tree-row-summary ${this.currentFileIsCommit ? "active" : ""}`,
 			attrs: { "data-commit": "1" }
 		});
-		const reviewNoteCount = this.reviewNoteManager.getNotesForFile("(commit)").length;
+		const reviewNoteCount = this.reviewNoteManager.getNotesForCommit().length;
 		const left = el("span", { className: "file-left" }, [el("span", {
 			className: "file-name summary-file-name",
-			text: "Commit message"
+			text: "Overview"
 		})]);
-		const commentCount = this.commentManager.getCommentsForFile("(commit)").length + reviewNoteCount;
+		const commentCount = this.commentManager.getCommentsForCommitIndexed().length + reviewNoteCount;
 		if (commentCount > 0) left.appendChild(el("span", {
 			className: "file-comment-badge",
 			text: String(commentCount)
@@ -11080,7 +11291,7 @@ var FileListMethods = class {
 			className: "tree-row-content tree-row-button summary-row-button",
 			attrs: {
 				type: "button",
-				"aria-label": "Review and comment on commit message"
+				"aria-label": "Review overview"
 			}
 		}, [left]);
 		rowButton.onclick = () => {
@@ -11285,11 +11496,55 @@ var FileLoadingMethods = class {
 	editorClickDisposables;
 	activeFileViewKey;
 	fileViewStates;
+	revealedMonacoAnnotations;
+	monacoAnnotationsReady;
+	revealMonacoAnnotationLines() {
+		const file = this.files[this.currentFileIndex];
+		if (!file || this.currentFileIsCommit || !this.monacoAnnotationsReady) return;
+		const entries = [
+			...this.commentManager.getCommentsForFileIndexed(file.path).map(({ comment, index }) => ({
+				entry: comment,
+				id: `comment:${index}`
+			})),
+			...this.reviewNoteManager.getNotesForFile(file.path).map((note) => ({
+				entry: note,
+				id: `note:${note.id ?? note.body}`
+			})),
+			...this.discussionManager.getForFile(file.path).map((discussion) => ({
+				entry: discussion,
+				id: `discussion:${discussion.id}`
+			}))
+		];
+		const revealed = this.revealedMonacoAnnotations ??= /* @__PURE__ */ new Set();
+		for (const { entry, id } of entries) {
+			const key = JSON.stringify([
+				id,
+				entry.side,
+				entry.line
+			]);
+			if (revealed.has(key)) continue;
+			const model = entry.side === "old" ? this.originalModel : this.modifiedModel;
+			if (!model || commentEndLine(entry) < 1 || commentEndLine(entry) > model.getLineCount()) continue;
+			revealed.add(key);
+			this.revealMonacoLine(entry.side, commentEndLine(entry));
+			this.revealMonacoLine(entry.side, commentEndLine(entry) + 1);
+		}
+	}
+	revealMonacoLine(side, line) {
+		const diffEditor = this.editor;
+		const model = side === "old" ? this.originalModel : this.modifiedModel;
+		if (!model || line < 1 || line > model.getLineCount()) return;
+		const viewModel = diffEditor?._diffModel?.get();
+		if (side === "old") viewModel?.ensureOriginalLineIsVisible?.(line, 0, void 0);
+		else viewModel?.ensureModifiedLineIsVisible?.(line, 0, void 0);
+	}
 	getCurrentFile(index) {
 		return this.files[index];
 	}
 	resetFileView() {
 		++_loadSerial;
+		this.revealedMonacoAnnotations = /* @__PURE__ */ new Set();
+		this.monacoAnnotationsReady = false;
 		if (this.activeFileViewKey !== void 0 && this.editor) {
 			const viewState = this.editor.saveViewState();
 			if (viewState) (this.fileViewStates ??= /* @__PURE__ */ new Map()).set(this.activeFileViewKey, viewState);
@@ -11410,7 +11665,8 @@ var FileLoadingMethods = class {
 		if (rawStatus === "added" || rawStatus === "add" || rawStatus === "a" || rawStatus === "new") return true;
 		return file.hunks.length > 0 && file.hunks.every((h) => (h.old_start ?? 0) === 0);
 	}
-	async loadFile(index) {
+	/** `focus` reveals that line instead of the first hunk. */
+	async loadFile(index, focus) {
 		if (!this.files[index]) return;
 		this.resetFileView();
 		const mySerial = _loadSerial;
@@ -11515,6 +11771,9 @@ var FileLoadingMethods = class {
 				diffEditor.getModifiedEditor().setScrollTop(0);
 				diffEditor.getOriginalEditor().setScrollTop(0);
 			}
+			this.monacoAnnotationsReady = true;
+			this.revealMonacoAnnotationLines();
+			if (focus) this.applyLineFocus(focus.side, focus.line);
 			this.activeFileViewKey = viewKey;
 			requestAnimationFrame(() => requestAnimationFrame(uncover));
 		};
@@ -11569,9 +11828,13 @@ var FileLoadingMethods = class {
 		modifiedEditor.updateOptions({ lineNumbers: "on" });
 		originalEditor.updateOptions({ lineNumbers: renderSideBySide ? "on" : "off" });
 		this.setupEditorClickHandlers(file.path, modifiedEditor, originalEditor);
+		this.editorClickDisposables.push(diffEditor.onDidUpdateDiff(() => {
+			if (!isCurrentLoad()) return;
+			this.revealMonacoAnnotationLines();
+		}));
 		this.updateDecorations();
 		this.renderReviewNotes();
-		if (!viewState) this.applyInitialHunkFocus(file.path);
+		if (!focus && !viewState) this.applyInitialHunkFocus(file.path);
 	}
 	setupEditorClickHandlers(filePath, modifiedEditor, originalEditor) {
 		this.editorClickDisposables?.forEach((disposable) => disposable.dispose());
@@ -11631,6 +11894,16 @@ var FileLoadingMethods = class {
 		if (!selection || selection.isEmpty() || selection.startLineNumber === selection.endLineNumber) return null;
 		return selection;
 	}
+	applyLineFocus(side, line) {
+		const serial = _loadSerial;
+		const generation = this.commitLoadGeneration;
+		setTimeout(() => {
+			if (serial === _loadSerial && generation === this.commitLoadGeneration) {
+				this.revealMonacoLine(side, line);
+				this.setFocusedLine(side, line, true);
+			}
+		}, 100);
+	}
 	applyInitialHunkFocus(filePath) {
 		const serial = _loadSerial;
 		const generation = this.commitLoadGeneration;
@@ -11647,10 +11920,6 @@ var FileLoadingMethods = class {
 		}
 	}
 };
-//#endregion
-//#region web/src/platform.ts
-const IS_MAC = navigator.platform.toUpperCase().indexOf("MAC") >= 0;
-const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
 //#endregion
 //#region web/src/shortcuts.ts
 const KEYBOARD_SHORTCUTS = [
@@ -12079,6 +12348,30 @@ var CommitBarMethods = class {
 		}
 		this.updateRequestReviewButton();
 	}
+	setupCommitMessagePanel() {
+		document.addEventListener("click", (event) => {
+			const target = event.target;
+			if (this.commitMessageOpen && !target?.closest("#commit-bar, #commit-strip .series-commit, .submit-modal-overlay")) this.toggleCommitMessage();
+		}, true);
+		document.addEventListener("keydown", (event) => {
+			if (event.key === "Escape" && this.commitMessageOpen && !document.querySelector(".submit-modal-overlay")) {
+				this.toggleCommitMessage();
+				document.getElementById("commit-bar-title")?.focus();
+			}
+		});
+	}
+	toggleCommitMessage() {
+		this.commitMessageOpen = !this.commitMessageOpen;
+		this.renderCommitMessagePanel();
+	}
+	renderCommitMessagePanel() {
+		const bar = document.getElementById("commit-bar");
+		if (!bar) return;
+		document.getElementById("commit-message-panel")?.remove();
+		const { message } = this.currentCommitInfo();
+		document.querySelector("button#commit-bar-title")?.setAttribute("aria-expanded", String(this.commitMessageOpen && !!message));
+		if (this.commitMessageOpen && message) bar.appendChild(el("div", { attrs: { id: "commit-message-panel" } }, [this.buildCommitMessageCard(message)]));
+	}
 	renderCommitBar() {
 		const bar = document.getElementById("commit-bar");
 		const context = document.getElementById("commit-bar-context");
@@ -12108,11 +12401,17 @@ var CommitBarMethods = class {
 			}), next);
 			context.append(nav);
 		}
-		const title = el("span", { attrs: {
+		const title = message ? el("button", { attrs: {
 			id: "commit-bar-title",
-			title: message
-		} });
-		appendLinkifiedText(title, message.split("\n")[0] ?? "");
+			type: "button",
+			title: message,
+			"aria-expanded": String(!!this.commitMessageOpen),
+			"aria-controls": "commit-message-panel"
+		} }) : el("span", { attrs: { id: "commit-bar-title" } });
+		if (message) title.onclick = (event) => {
+			if (!event.target.closest("a.auto-link")) this.toggleCommitMessage();
+		};
+		appendLinkifiedText(title, message.split("\n")[0] || (hash ? "(no message)" : ""));
 		context.append(title, el("span", {
 			attrs: {
 				id: "commit-bar-hash",
@@ -12120,6 +12419,7 @@ var CommitBarMethods = class {
 			},
 			text: hash.slice(0, 8)
 		}), el("span", { attrs: { id: "commit-revision" } }));
+		this.renderCommitMessagePanel();
 		this.updatePublishButton();
 		this.updateRequestReviewButton();
 	}
@@ -12254,6 +12554,213 @@ var CommitMethods = class {
 			autoResize();
 		}, 0);
 	}
+	buildCommitMessageCard(msgText) {
+		const commitIdx = this.commentManager.currentCommitIdx;
+		const currentDraft = this.commitMessageDrafts.get(commitIdx);
+		const discussions = this.discussionManager.getForFile("(commit)");
+		const comments = this.commentManager.getCommentsForFileIndexed("(commit)");
+		const card = el("div", { className: "commit-message-card" });
+		card.appendChild(el("div", { className: "commit-message-card-header" }, [el("span", {
+			className: "commit-message-card-title",
+			text: "Commit message"
+		}), el("span", {
+			className: "commit-message-card-hint",
+			text: "Click a line to comment"
+		})]));
+		if (!msgText) {
+			card.appendChild(el("div", {
+				className: "commit-message-empty",
+				text: "(no message)"
+			}));
+			return card;
+		}
+		const msgContainer = el("div", { className: "commit-message-body" });
+		const lines = msgText.split("\n");
+		lines.forEach((lineText, lineIndex) => {
+			const lineNum = lineIndex + 1;
+			const lineDiv = el("div", { className: "commit-message-line" });
+			const lineNumber = el("span", {
+				className: "commit-message-line-number",
+				text: String(lineNum)
+			});
+			const lineContent = el("span", { className: "commit-message-line-text" });
+			appendLinkifiedText(lineContent, lineText || " ");
+			const commentButton = el("button", {
+				className: "commit-message-comment-button",
+				text: "Comment",
+				attrs: {
+					type: "button",
+					"aria-label": `Comment on commit message line ${lineNum}`
+				}
+			});
+			commentButton.onclick = () => this.openCommitLineDraft(lineNum);
+			lineDiv.append(lineNumber, lineContent, commentButton);
+			lineDiv.addEventListener("click", (event) => {
+				if (event.target?.closest("a, button")) return;
+				this.openCommitLineDraft(lineNum);
+			});
+			msgContainer.appendChild(lineDiv);
+			const isLast = lineNum === lines.length;
+			const underLine = (entry) => {
+				const end = commentEndLine(entry);
+				return end === lineNum || isLast && end > lineNum;
+			};
+			const thread = comments.filter(({ comment }) => underLine(comment));
+			const lineDiscussions = discussions.filter(underLine);
+			const draft = currentDraft && underLine(currentDraft) ? currentDraft : null;
+			if (thread.length > 0 || lineDiscussions.length > 0 || draft) {
+				const threadEl = el("div", { className: "commit-message-thread" });
+				thread.filter(({ comment }) => comment !== draft?.editComment).forEach(({ comment, index }) => threadEl.appendChild(this.buildCommitLineComment(comment, index)));
+				lineDiscussions.forEach((discussion) => threadEl.appendChild(this.buildDiscussionNode(discussion)));
+				if (draft) threadEl.appendChild(this.buildCommitLineDraft(draft));
+				msgContainer.appendChild(threadEl);
+			}
+		});
+		card.appendChild(msgContainer);
+		return card;
+	}
+	openCommitLineDraft(lineNum) {
+		const commitIdx = this.commentManager.currentCommitIdx;
+		const draft = this.commitMessageDrafts.get(commitIdx);
+		if (!draft || draft.line !== lineNum || draft.editComment || draft.discussion) this.commitMessageDrafts.set(commitIdx, {
+			line: lineNum,
+			body: "",
+			focus: true
+		});
+		else draft.focus = true;
+		this.renderCommitMessagePanel();
+	}
+	openCommitDiscussionDraft(discussion) {
+		this.commitMessageOpen = true;
+		this.commitMessageDrafts.set(this.commentManager.currentCommitIdx, {
+			line: discussion.line,
+			body: "",
+			discussion,
+			focus: true
+		});
+		this.renderCommitMessagePanel();
+	}
+	buildCommitLineDraft(draft) {
+		const commitIdx = this.commentManager.currentCommitIdx;
+		const reset = () => {
+			if (this.commitMessageDrafts.get(commitIdx) === draft) {
+				this.commitMessageDrafts.delete(commitIdx);
+				this.renderCommitMessagePanel();
+			}
+		};
+		const alternatives = draft.editComment ? [{
+			label: "Delete",
+			variant: "danger",
+			className: "delete-btn",
+			needsText: false,
+			run: () => {
+				const index = this.commentManager.comments.indexOf(draft.editComment);
+				if (index >= 0) this.commentManager.removeComment(index);
+				reset();
+			}
+		}] : draft.discussion ? [{
+			label: "Summarize",
+			className: "summarize-btn",
+			busyLabel: "Summarizing…",
+			busy: draft.summarizing,
+			needsText: false,
+			run: async () => {
+				draft.summarizing = true;
+				delete draft.error;
+				try {
+					draft.body = await this.summarizeDiscussion(draft.discussion);
+				} catch (err) {
+					draft.error = err instanceof Error ? err.message : "Failed to request a summary. Try again.";
+				} finally {
+					delete draft.summarizing;
+					this.renderCommitMessagePanel();
+				}
+			}
+		}] : [{
+			label: "Discuss",
+			className: "discuss-btn",
+			failure: "Failed to send discussion. Try again.",
+			altShortcut: {
+				hint: `${MOD_KEY_LABEL}+Alt+Enter to discuss`,
+				enabled: () => this.agentAttached
+			},
+			run: async (body) => {
+				await this.discussionManager.send({
+					file: "(commit)",
+					line: draft.line,
+					side: "new",
+					body,
+					...commitIdx === null ? {} : { commit_idx: commitIdx }
+				});
+				reset();
+			}
+		}];
+		const form = buildCommentForm({
+			className: "stacked-comment-form commit-message-comment-form",
+			value: draft.body,
+			error: draft.error,
+			placeholder: `Add a comment… (${MOD_KEY_LABEL}+Enter to save)`,
+			submit: {
+				label: "Save",
+				run: async (body) => {
+					if (draft.discussion) await this.deleteDiscussion(draft.discussion);
+					if (draft.editComment) {
+						const index = this.commentManager.comments.indexOf(draft.editComment);
+						if (index < 0) throw new Error("This comment has been deleted. Copy your text before cancelling.");
+						this.commentManager.updateComment(index, body);
+					} else this.commentManager.addComment({
+						file: "(commit)",
+						line: draft.line,
+						side: "new",
+						body,
+						...commitIdx === null ? {} : { commit_idx: commitIdx }
+					});
+					reset();
+				}
+			},
+			alternatives,
+			onCancel: reset,
+			onInput: (body) => {
+				draft.body = body;
+			}
+		});
+		if (draft.focus) {
+			draft.focus = false;
+			queueMicrotask(() => form.textarea.isConnected && form.textarea.focus());
+		}
+		return form.root;
+	}
+	buildCommitLineComment(comment, index) {
+		const box = el("div", { className: "stacked-comment-box" });
+		const meta = el("div", {
+			className: "stacked-comment-meta",
+			text: `Line ${commentLineLabel(comment)}`
+		});
+		const body = el("div", {
+			className: "stacked-comment-body",
+			text: commentDisplayText(comment)
+		});
+		const edit = el("button", {
+			className: "stacked-comment-edit btn-secondary",
+			text: "Edit"
+		});
+		const del = el("button", {
+			className: "stacked-comment-del btn-danger",
+			text: "Delete"
+		});
+		edit.onclick = () => {
+			this.commitMessageDrafts.set(this.commentManager.currentCommitIdx, {
+				line: comment.line,
+				body: comment.body,
+				editComment: comment,
+				focus: true
+			});
+			this.renderCommitMessagePanel();
+		};
+		del.onclick = () => this.commentManager.removeComment(index);
+		box.append(meta, body, el("div", { className: "stacked-comment-actions-row" }, [edit, del]));
+		return box;
+	}
 	loadCommitView() {
 		this.resetFileView();
 		this.currentFileIsCommit = true;
@@ -12266,8 +12773,6 @@ var CommitMethods = class {
 			const host = document.querySelector(".content");
 			if (!host) return;
 			const viewEl = el("div", { className: "commit-view" });
-			viewEl.style.padding = "16px";
-			viewEl.style.overflow = "auto";
 			host.appendChild(viewEl);
 			this._commitViewEl = viewEl;
 		}
@@ -12279,178 +12784,81 @@ var CommitMethods = class {
 			className: "commit-view-hash",
 			text: rev
 		}));
-		const reviewNotes = this.reviewNoteManager.getNotesForFile("(commit)");
-		const comments = this.commentManager.getCommentsForFile("(commit)");
-		const card = el("div", { className: "commit-message-card" });
-		card.appendChild(el("div", { className: "commit-message-card-header" }, [el("span", {
-			className: "commit-message-card-title",
-			text: "Commit message"
-		}), el("span", {
-			className: "commit-message-card-hint",
-			text: "Click a line to comment"
-		})]));
-		const msgText = this.diff?.commit_message ?? "";
-		if (msgText) {
-			const msgContainer = el("div", { className: "commit-message-body" });
-			msgText.split("\n").forEach((lineText, lineIndex) => {
-				const lineNum = lineIndex + 1;
-				const lineDiv = el("div", { className: "commit-message-line" });
-				const lineNumber = el("span", {
-					className: "commit-message-line-number",
-					text: String(lineNum)
-				});
-				const lineContent = el("span", { className: "commit-message-line-text" });
-				appendLinkifiedText(lineContent, lineText || " ");
-				const lineCommentCount = comments.filter((comment) => commentContainsLine(comment, lineNum)).length;
-				const commentButton = el("button", {
-					className: `commit-message-comment-button${lineCommentCount > 0 ? " has-comments" : ""}`,
-					text: lineCommentCount > 0 ? `Comment · ${lineCommentCount}` : "Comment",
-					attrs: {
-						type: "button",
-						"aria-label": `Comment on commit message line ${lineNum}`
-					}
-				});
-				commentButton.onclick = () => this.showCommitLineCommentDialog(lineNum);
-				lineDiv.append(lineNumber, lineContent, commentButton);
-				lineDiv.addEventListener("click", (event) => {
-					if (event.target?.closest("a, button")) return;
-					this.showCommitLineCommentDialog(lineNum);
-				});
-				msgContainer.appendChild(lineDiv);
-			});
-			card.appendChild(msgContainer);
-		} else card.appendChild(el("div", {
-			className: "commit-message-empty",
-			text: "(no message)"
-		}));
-		viewEl.appendChild(card);
-		if (reviewNotes.length > 0) {
-			const reviewNotesHeader = el("h3", { text: "Review Notes" });
-			reviewNotesHeader.style.marginTop = "24px";
-			reviewNotesHeader.style.fontSize = "14px";
-			viewEl.appendChild(reviewNotesHeader);
-			const noteList = el("div");
-			reviewNotes.forEach((note) => {
-				const row = this.buildReviewNoteNode(note);
-				row.style.height = "auto";
-				row.style.margin = "0 0 8px 0";
-				noteList.appendChild(row);
-			});
-			viewEl.appendChild(noteList);
+		const fileOrder = new Map(this.files.map((file, index) => [file.path, index]));
+		const order = (entry) => entry.file === "(commit)" ? -1 : fileOrder.get(entry.file) ?? this.files.length;
+		const compare = (a, b) => order(a) - order(b) || commentStartLine(a) - commentStartLine(b);
+		const comments = this.commentManager.getCommentsForCommitIndexed().sort((a, b) => compare(a.comment, b.comment));
+		const notes = this.reviewNoteManager.getNotesForCommit().sort(compare);
+		const discussions = this.discussionManager.getForCommit().sort(compare);
+		const threadsByNote = /* @__PURE__ */ new Map();
+		const standalone = [];
+		for (const discussion of discussions) {
+			const target = discussion.note;
+			const note = target && notes.find((note) => note.file === discussion.file && note.side === discussion.side && (target.id ? note.id === target.id : note.body === target.body && (note.origin ?? "agent") === (target.origin ?? "agent")));
+			if (note) {
+				const threads = threadsByNote.get(note) ?? [];
+				threads.push(discussion);
+				threadsByNote.set(note, threads);
+			} else standalone.push(discussion);
 		}
-		const commentsHeader = el("h3", { text: "Comments" });
-		commentsHeader.style.marginTop = reviewNotes.length > 0 ? "16px" : "24px";
-		commentsHeader.style.fontSize = "14px";
-		viewEl.appendChild(commentsHeader);
-		const list = el("div");
-		if (comments.length === 0) {
-			const empty = el("div");
-			empty.style.color = "var(--text-secondary)";
-			empty.style.fontSize = "12px";
-			empty.style.padding = "8px 0";
-			empty.textContent = this.diff?.commit_message ? "No comments yet. Click a commit-message line to add one." : "No commit-message comments yet.";
-			list.appendChild(empty);
-		} else comments.forEach((c) => {
-			const row = el("div");
-			row.style.display = "flex";
-			row.style.flexDirection = "column";
-			row.style.gap = "8px";
-			row.style.padding = "12px";
-			row.style.marginBottom = "8px";
-			row.style.border = "1px solid var(--border-color)";
-			row.style.borderRadius = "4px";
-			row.style.background = "var(--bg-elevated)";
-			const lineLabel = el("div");
-			lineLabel.style.fontSize = "11px";
-			lineLabel.style.color = "var(--text-secondary)";
-			lineLabel.textContent = !this.diff?.commit_message && commentStartLine(c) === 1 ? "Summary" : `Line ${commentLineLabel(c)}`;
-			const bodyRow = el("div");
-			bodyRow.style.display = "flex";
-			bodyRow.style.justifyContent = "space-between";
-			bodyRow.style.alignItems = "flex-start";
-			bodyRow.style.gap = "12px";
-			const body = el("div");
-			body.style.whiteSpace = "pre-wrap";
-			body.style.fontFamily = "var(--font-sans)";
-			body.style.fontSize = "13px";
-			body.style.flex = "1";
-			body.textContent = commentDisplayText(c);
-			const del = el("button", {
-				className: "btn-danger",
-				text: "Delete"
-			});
-			del.style.fontSize = "11px";
-			del.style.padding = "4px 8px";
-			del.onclick = () => {
-				const absIndex = this.commentManager.findComment("(commit)", commentStartLine(c), c.side);
-				if (absIndex >= 0) {
-					this.commentManager.removeComment(absIndex);
-					this.loadCommitView();
-				}
-			};
-			bodyRow.appendChild(body);
-			bodyRow.appendChild(del);
-			row.appendChild(lineLabel);
-			row.appendChild(bodyRow);
-			list.appendChild(row);
-		});
-		viewEl.appendChild(list);
+		const agentNotes = notes.filter((note) => (note.origin ?? "agent") === "agent");
+		const hostNotes = notes.filter((note) => note.origin === "host");
+		const appendSection = (title, rows) => {
+			if (rows.length === 0) return;
+			viewEl.appendChild(el("section", { className: "overview-section" }, [el("h3", { text: title }), ...rows]));
+		};
+		const buildNoteRow = (note) => el("div", { className: "overview-note" }, [
+			this.buildOverviewLocation(note),
+			this.buildReviewNoteNode(note),
+			...(threadsByNote.get(note) ?? []).map((thread) => this.buildDiscussionNode(thread))
+		]);
+		appendSection("Your comments", [...comments.map(({ comment, index }) => this.buildOverviewCommentRow(comment, index)), ...standalone.map((thread) => el("div", { className: "overview-discussion" }, [this.buildOverviewLocation(thread), this.buildDiscussionNode(thread)]))]);
+		appendSection("Agent notes", agentNotes.map(buildNoteRow));
+		appendSection("Phabricator / GitHub", hostNotes.map(buildNoteRow));
+		if (comments.length === 0 && notes.length === 0 && discussions.length === 0) {
+			viewEl.appendChild(el("div", {
+				className: "overview-empty",
+				text: "No comments yet."
+			}));
+			viewEl.appendChild(el("div", {
+				className: "overview-help",
+				text: this.diff?.commit_message ? "Click the commit title above to comment on its message, or select a file to comment on code." : "No commit message available. Select a file to comment on code."
+			}));
+		}
 		this.renderFileList();
 	}
-	showCommitLineCommentDialog(lineNum) {
-		const modKey = MOD_KEY_LABEL;
-		const footerContent = [el("button", {
-			className: "btn-secondary cancel-btn",
-			text: "Cancel"
-		}), el("button", {
-			className: "btn-primary save-btn",
-			text: "Add Comment"
-		})];
-		const { overlay, modal, body, footer, close } = openModal({
-			title: `Comment on Commit Message Line ${lineNum}`,
-			titleId: "commit-comment-dialog",
-			footerContent,
-			onKeydown: (e) => {
-				if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-					e.preventDefault();
-					save();
-				}
-			}
+	buildOverviewLocation(entry) {
+		if (entry.file === "(commit)") return el("div", {
+			className: "overview-location",
+			text: !this.diff?.commit_message && commentStartLine(entry) === 1 ? "Summary" : `Commit message line ${commentLineLabel(entry)}`
 		});
-		modal.style.maxWidth = "600px";
-		body.style.padding = "20px";
-		const ta = el("textarea", { className: "comment-textarea" });
-		ta.rows = 4;
-		ta.placeholder = "Add your comment...";
-		ta.autofocus = true;
-		body.appendChild(ta);
-		const hint = el("div");
-		hint.style.fontSize = "11px";
-		hint.style.color = "var(--text-secondary)";
-		hint.style.marginTop = "8px";
-		hint.textContent = `${modKey}+Enter to save, Escape to cancel`;
-		body.appendChild(hint);
-		const save = () => {
-			const text = ta.value.trim();
-			if (!text) {
-				ta.focus();
-				return;
-			}
-			const comment = {
-				file: "(commit)",
-				line: lineNum,
-				side: "new",
-				body: text
-			};
-			this.commentManager.addComment(comment);
-			close();
-			this.loadCommitView();
+		const location = el("button", {
+			className: "overview-location",
+			text: `${entry.file}:${commentLineLabel(entry)}${entry.side === "old" ? " (old)" : ""}`,
+			attrs: { type: "button" }
+		});
+		location.onclick = () => {
+			const index = this.files.findIndex((file) => file.path === entry.file);
+			if (index < 0) return;
+			const line = commentEndLine(entry);
+			if (this.isStacked) this.revealLineInStacked(index, entry.side, line);
+			else this.loadFile(index, {
+				side: entry.side,
+				line
+			});
 		};
-		const cancelBtn = footer.querySelector(".cancel-btn");
-		const saveBtn = footer.querySelector(".save-btn");
-		if (cancelBtn) cancelBtn.onclick = close;
-		if (saveBtn) saveBtn.onclick = save;
-		setTimeout(() => ta.focus(), 100);
+		return location;
+	}
+	buildOverviewCommentRow(comment, index) {
+		const del = el("button", {
+			className: "btn-danger",
+			text: "Delete"
+		});
+		del.onclick = () => this.commentManager.removeComment(index);
+		return el("div", { className: "overview-comment" }, [this.buildOverviewLocation(comment), el("div", { className: "overview-comment-content" }, [el("div", {
+			className: "overview-comment-body",
+			text: commentDisplayText(comment)
+		}), del])]);
 	}
 };
 //#endregion
@@ -12492,59 +12900,90 @@ var CommentsUIMethods = class {
 		this.currentWidget?.close();
 		const existingIndex = discussion ? -1 : this.commentManager.findComment(file, monacoLineNumber, side);
 		const existingComment = existingIndex >= 0 ? this.commentManager.comments[existingIndex] : null;
-		const domNode = el("div", { className: "inline-comment-box" });
+		let focusTimer;
+		const close = () => {
+			if (this.currentWidget?.close !== close) return;
+			clearTimeout(focusTimer);
+			targetEditor.removeContentWidget(widget);
+			layoutListener.dispose();
+			this.currentWidget = null;
+		};
+		const relayout = () => {
+			if (this.currentWidget?.close === close) targetEditor.layoutContentWidget(widget);
+		};
+		const saveComment = async (body) => {
+			const commitIdx = this.commentManager.currentCommitIdx;
+			if (discussion) await this.deleteDiscussion(discussion);
+			if (existingIndex >= 0) this.commentManager.updateComment(existingIndex, body);
+			else this.commentManager.addComment({
+				file,
+				line: commentLine,
+				side,
+				body,
+				...commitIdx === null ? {} : { commit_idx: commitIdx }
+			});
+			this.updateDecorations();
+			close();
+		};
+		const alternatives = [];
+		if (existingComment) alternatives.push({
+			label: "Delete",
+			variant: "danger",
+			className: "delete-btn",
+			needsText: false,
+			run: () => {
+				this.commentManager.removeComment(existingIndex);
+				this.updateDecorations();
+				close();
+			}
+		});
+		else if (discussion) alternatives.push({
+			label: "Summarize",
+			className: "summarize-btn",
+			busyLabel: "Summarizing…",
+			needsText: false,
+			failure: "Failed to request a summary. Try again.",
+			run: async () => form.setValue(await this.summarizeDiscussion(discussion))
+		});
+		else alternatives.push({
+			label: "Discuss",
+			className: "discuss-btn",
+			failure: "Failed to send discussion. Try again.",
+			altShortcut: {
+				hint: `${MOD_KEY_LABEL}+Alt+Enter to discuss`,
+				enabled: () => this.agentAttached
+			},
+			run: async (body) => {
+				await this.discussionManager.send({
+					file,
+					line: commentLine,
+					side,
+					body
+				});
+				close();
+			}
+		});
+		const form = buildCommentForm({
+			className: "inline-comment-form",
+			title: `Line ${existingComment ? commentLineLabel(existingComment) : this.commentLineLabel(commentLine)}${existingComment ? " - Edit" : ""}`,
+			placeholder: "Add your comment...",
+			value: existingComment?.body,
+			autoGrow: true,
+			submit: {
+				label: "Save",
+				run: saveComment
+			},
+			alternatives,
+			onCancel: close,
+			onLayout: relayout
+		});
+		const domNode = el("div", { className: "inline-comment-box" }, [form.root]);
 		const updateMaxWidth = () => {
 			const pane = domNode.closest(".monaco-editor")?.getBoundingClientRect();
 			const editorNode = targetEditor.getDomNode();
 			const availableWidth = pane ? pane.width - 32 : editorNode?.getBoundingClientRect().width ?? 0;
 			domNode.style.maxWidth = `${Math.max(0, Math.min(availableWidth, window.innerWidth - 32))}px`;
 		};
-		const modKey = MOD_KEY_LABEL;
-		const title = el("h3", { text: `Line ${existingComment ? commentLineLabel(existingComment) : this.commentLineLabel(commentLine)}${existingComment ? " - Edit" : ""}` });
-		const textarea = el("textarea", {
-			className: "comment-textarea",
-			attrs: { placeholder: "Add your comment..." }
-		});
-		const discuss = existingComment || discussion ? null : el("button", {
-			className: "btn-secondary discuss-btn",
-			text: "Discuss"
-		});
-		const summarize = discussion ? el("button", {
-			className: "btn-secondary summarize-btn",
-			text: "Summarize"
-		}) : null;
-		const error = el("div", {
-			className: "comment-error",
-			attrs: { hidden: true }
-		});
-		const actions = el("div", { className: "comment-actions" }, [
-			el("span", {
-				className: "shortcut-hint",
-				text: `${modKey}+Enter to save`
-			}),
-			existingComment ? el("button", {
-				className: "btn-danger delete-btn",
-				text: "Delete"
-			}) : null,
-			el("button", {
-				className: "btn-secondary cancel-btn",
-				text: "Cancel"
-			}),
-			discuss ? el("span", {
-				className: "shortcut-hint discuss-hint",
-				text: `${modKey}+Alt+Enter to discuss`
-			}) : null,
-			discuss,
-			summarize,
-			el("button", {
-				className: "btn-primary save-btn",
-				text: "Save"
-			})
-		]);
-		domNode.appendChild(title);
-		domNode.appendChild(textarea);
-		domNode.appendChild(error);
-		domNode.appendChild(actions);
 		const widget = {
 			getId: () => "inline.comment.widget",
 			allowEditorOverflow: true,
@@ -12565,125 +13004,13 @@ var CommentsUIMethods = class {
 			updateMaxWidth();
 			targetEditor.layoutContentWidget(widget);
 		});
-		const saveBtn = domNode.querySelector(".save-btn");
-		const cancelBtn = domNode.querySelector(".cancel-btn");
-		const autoResize = () => {
-			textarea.style.height = "auto";
-			textarea.style.height = `${textarea.scrollHeight}px`;
-		};
-		textarea.addEventListener("input", autoResize);
-		if (existingComment) textarea.value = existingComment.body;
-		const handleKeydown = (e) => {
-			if (e.key === "Escape") close();
-			else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-				e.preventDefault();
-				if (e.altKey) {
-					if (this.agentAttached && !existingComment) sendDiscussion();
-					return;
-				}
-				saveComment();
-			}
-		};
-		textarea.addEventListener("keydown", handleKeydown);
-		const close = () => {
-			if (this.currentWidget?.close !== close) return;
-			clearTimeout(focusTimer);
-			targetEditor.removeContentWidget(widget);
-			layoutListener.dispose();
-			this.currentWidget = null;
-			textarea.removeEventListener("keydown", handleKeydown);
-			textarea.removeEventListener("input", autoResize);
-		};
 		this.currentWidget = {
 			discussionId: discussion?.id,
 			close
 		};
-		const relayout = () => {
-			if (this.currentWidget?.close === close) targetEditor.layoutContentWidget(widget);
-		};
-		const saveComment = async () => {
-			const body = textarea.value;
-			if (!body.trim()) {
-				textarea.focus();
-				return;
-			}
-			const commitIdx = this.commentManager.currentCommitIdx;
-			if (discussion) try {
-				await this.deleteDiscussion(discussion);
-			} catch (err) {
-				error.textContent = err instanceof Error ? err.message : "Failed to delete discussion";
-				error.hidden = false;
-				relayout();
-				return;
-			}
-			if (existingIndex >= 0) this.commentManager.updateComment(existingIndex, body);
-			else {
-				const comment = {
-					file,
-					line: commentLine,
-					side,
-					body,
-					...commitIdx === null ? {} : { commit_idx: commitIdx }
-				};
-				this.commentManager.addComment(comment);
-			}
-			this.updateDecorations();
-			close();
-		};
-		const sendDiscussion = async () => {
-			const body = textarea.value.trim();
-			if (!body) {
-				textarea.focus();
-				return;
-			}
-			if (!discuss || discuss.disabled) return;
-			discuss.disabled = true;
-			error.hidden = true;
-			try {
-				await this.discussionManager.send({
-					file,
-					line: commentLine,
-					side,
-					body
-				});
-				close();
-			} catch (err) {
-				error.textContent = err instanceof DiscussionError && err.status === 409 ? "No agent is listening any more" : "Failed to send discussion. Try again.";
-				error.hidden = false;
-				relayout();
-			} finally {
-				discuss.disabled = false;
-			}
-		};
-		if (discuss) discuss.onclick = () => void sendDiscussion();
-		if (summarize && discussion) summarize.onclick = async () => {
-			summarize.disabled = true;
-			summarize.textContent = "Summarizing…";
-			error.hidden = true;
-			try {
-				textarea.value = await this.summarizeDiscussion(discussion);
-				autoResize();
-			} catch (err) {
-				error.textContent = err instanceof DiscussionError && err.status === 409 ? "No agent is listening any more" : "Failed to request a summary. Try again.";
-				error.hidden = false;
-			} finally {
-				summarize.disabled = false;
-				summarize.textContent = "Summarize";
-				relayout();
-			}
-		};
-		if (saveBtn) saveBtn.onclick = () => void saveComment();
-		if (cancelBtn) cancelBtn.onclick = close;
-		const deleteBtnEl = domNode.querySelector(".delete-btn");
-		if (deleteBtnEl) deleteBtnEl.onclick = () => {
-			this.commentManager.removeComment(existingIndex);
-			this.updateDecorations();
-			close();
-		};
-		const focusTimer = setTimeout(() => {
-			textarea.focus({ preventScroll: true });
-			autoResize();
-			targetEditor.layoutContentWidget(widget);
+		focusTimer = setTimeout(() => {
+			form.textarea.focus({ preventScroll: true });
+			form.resize();
 		}, 100);
 	}
 	commentLineLabel(line) {
@@ -12699,8 +13026,11 @@ var CommentsUIMethods = class {
 };
 //#endregion
 //#region web/src/review-note-methods.ts
+/** Space between the notes of a thread; matches `.review-note-thread` in app.css. */
+const REVIEW_NOTE_THREAD_GAP_PX = 6;
 var ReviewNoteMethods = class {
 	renderReviewNotes() {
+		this.revealMonacoAnnotationLines();
 		this.renderMonacoReviewNotes();
 		this.renderStackedReviewNotes();
 	}
@@ -12708,14 +13038,16 @@ var ReviewNoteMethods = class {
 		if (!this.editor) return;
 		const file = this.files[this.currentFileIndex];
 		if (!file) return;
-		const notes = [...this.reviewNoteManager.getNotesForFile(file.path).map((note) => {
-			const node = this.buildReviewNoteNode(note);
+		const notes = [...this.reviewNoteManager.getThreadsForFile(file.path).map((thread) => {
+			const root = thread[0];
+			const node = this.buildReviewNoteThreadNode(thread);
+			const boxes = thread.length === 1 ? [node] : Array.from(node.children);
 			return {
-				file: note.file,
-				line: note.line,
-				side: note.side,
-				height: () => this.reviewNoteHeightPx(acceptedBody(note)) + (node.querySelector(".review-note-reply") ? 200 : 0) + (node.querySelector(".review-note-original:not([hidden])") ? this.reviewNoteHeightPx(note.body) : 0),
-				hover: acceptedBody(note),
+				file: root.file,
+				line: root.line,
+				side: root.side,
+				height: () => thread.reduce((total, note, idx) => total + this.reviewNoteHeightPx(acceptedBody(note)) + (boxes[idx]?.querySelector(".inline-reply") ? 200 : 0) + (boxes[idx]?.querySelector(".review-note-original:not([hidden])") ? this.reviewNoteHeightPx(note.body) : 0), REVIEW_NOTE_THREAD_GAP_PX * (thread.length - 1)),
+				hover: thread.map(acceptedBody).join("\n\n---\n\n"),
 				node
 			};
 		}), ...this.discussionManager.getForFile(file.path).map((discussion) => {
@@ -12728,7 +13060,7 @@ var ReviewNoteMethods = class {
 				hover: discussion.body,
 				height: () => {
 					const entries = Array.from(node.querySelectorAll(".discussion-body")).reduce((total, body) => total + this.reviewNoteHeightPx(body.textContent || "") - 48, 0);
-					return Math.min(460, 52 + entries + (node.querySelector(".discussion-reply") ? 200 : 0));
+					return Math.min(460, 52 + entries + (node.querySelector(".inline-reply") ? 200 : 0));
 				},
 				discussion: true
 			};
@@ -12796,10 +13128,11 @@ var ReviewNoteMethods = class {
 		}
 		container.querySelectorAll(".stacked-review-note-row").forEach((row) => row.remove());
 		this.files.forEach((file) => {
-			this.reviewNoteManager.getNotesForFile(file.path).forEach((note) => this.insertStackedReviewNote(container, note));
+			this.reviewNoteManager.getThreadsForFile(file.path).forEach((thread) => this.insertStackedReviewNote(container, thread));
 		});
 	}
-	insertStackedReviewNote(container, note) {
+	insertStackedReviewNote(container, thread) {
+		const note = thread[0];
 		const body = container.querySelector(`table[data-path="${CSS.escape(note.file)}"]`)?.querySelector("tbody");
 		if (!body) return;
 		const targetLine = commentEndLine(note);
@@ -12823,10 +13156,21 @@ var ReviewNoteMethods = class {
 		const spacerCell = note.side === "new" ? oldCell : newCell;
 		noteCell.className = "stacked-review-note-cell";
 		spacerCell.className = "stacked-review-note-spacer";
-		noteCell.appendChild(this.buildReviewNoteNode(note));
+		noteCell.appendChild(this.buildReviewNoteThreadNode(thread));
 		tr.append(oldCell, newCell);
 		const next = targetRow.nextSibling;
 		body.insertBefore(tr, next ?? null);
+	}
+	/** A host thread's notes in one box, each keeping its own actions. */
+	buildReviewNoteThreadNode(thread) {
+		if (thread.length === 1) return this.buildReviewNoteNode(thread[0]);
+		const box = el("div", { className: "review-note-thread" });
+		for (const note of thread) {
+			const node = this.buildReviewNoteNode(note);
+			node.addEventListener("note-layout", () => box.dispatchEvent(new Event("note-layout")));
+			box.appendChild(node);
+		}
+		return box;
 	}
 	buildReviewNoteNode(note) {
 		const disposition = note.disposition ?? "open";
@@ -12863,7 +13207,7 @@ var ReviewNoteMethods = class {
 			original.hidden = true;
 			appendLinkifiedText(original, note.body);
 			const toggle = el("button", {
-				className: "btn-secondary review-note-btn",
+				className: "btn-secondary",
 				text: "Show original"
 			});
 			toggle.addEventListener("click", () => {
@@ -12888,8 +13232,9 @@ var ReviewNoteMethods = class {
 			return actions;
 		}
 		const foreignHost = isForeignHostNote(note, this.context.own_revisions);
+		const canReply = !this.reviewNoteManager.hasReply(note);
 		const reply = el("button", {
-			className: `btn-secondary review-note-btn${foreignHost ? "" : " review-note-reply-btn"}`,
+			className: `btn-secondary${foreignHost ? "" : " review-note-reply-btn"}`,
 			text: "Reply"
 		});
 		reply.addEventListener("click", (event) => {
@@ -12898,7 +13243,7 @@ var ReviewNoteMethods = class {
 			this.showReviewNoteReplyForm(actions, note);
 		});
 		if (foreignHost) {
-			actions.appendChild(reply);
+			if (canReply) actions.appendChild(reply);
 			return actions;
 		}
 		if (disposition === "accepted" || disposition === "ignored") {
@@ -12907,7 +13252,7 @@ var ReviewNoteMethods = class {
 				text: disposition === "accepted" ? note.accepted_body === void 0 ? "Accepted" : "Accepted (edited)" : "Ignored"
 			}));
 			const undo = el("button", {
-				className: "btn-secondary review-note-btn",
+				className: "btn-secondary",
 				text: "Undo"
 			});
 			undo.addEventListener("click", (event) => {
@@ -12920,7 +13265,7 @@ var ReviewNoteMethods = class {
 			return actions;
 		}
 		const accept = el("button", {
-			className: "btn-primary review-note-btn",
+			className: "btn-primary",
 			text: "Accept"
 		});
 		accept.addEventListener("click", (event) => {
@@ -12929,7 +13274,7 @@ var ReviewNoteMethods = class {
 			this.reviewNoteManager.updateNote(note, { disposition: "accepted" });
 		});
 		const discuss = el("button", {
-			className: "btn-secondary review-note-btn discuss-btn",
+			className: "btn-secondary discuss-btn",
 			text: "Discuss"
 		});
 		discuss.addEventListener("click", (event) => {
@@ -12938,7 +13283,7 @@ var ReviewNoteMethods = class {
 			this.showReviewNoteReplyForm(actions, note, true);
 		});
 		const ignore = el("button", {
-			className: "btn-secondary review-note-btn",
+			className: "btn-secondary",
 			text: "Ignore"
 		});
 		ignore.addEventListener("click", (event) => {
@@ -12948,131 +13293,63 @@ var ReviewNoteMethods = class {
 		});
 		actions.appendChild(accept);
 		if ((note.origin ?? "agent") === "agent") actions.appendChild(this.buildReviewNoteEditButton(actions, note));
-		actions.append(ignore, reply, discuss);
+		actions.append(ignore);
+		if (canReply) actions.appendChild(reply);
+		actions.appendChild(discuss);
 		return actions;
 	}
 	buildReviewNoteEditButton(actions, note) {
 		const edit = el("button", {
-			className: "btn-secondary review-note-btn",
+			className: "btn-secondary",
 			text: "Edit"
 		});
 		edit.addEventListener("click", (event) => {
 			event.preventDefault();
 			event.stopPropagation();
-			if (actions.querySelector(".review-note-reply")) return;
 			const targetEditor = this.isStacked ? null : note.side === "old" ? this.editor?.getOriginalEditor() : this.editor?.getModifiedEditor();
 			const scrollTop = targetEditor?.getScrollTop();
-			const restoreScroll = () => {
-				if (targetEditor && scrollTop !== void 0) targetEditor.setScrollTop(scrollTop);
-			};
-			const form = el("div", { className: "review-note-reply" });
-			const textarea = el("textarea", { className: "review-note-reply-text" });
-			textarea.value = acceptedBody(note);
-			const controls = el("div", { className: "review-note-reply-actions" });
-			const accept = el("button", {
-				className: "btn-primary review-note-btn",
-				text: "Accept"
-			});
-			const cancel = el("button", {
-				className: "btn-secondary review-note-btn",
-				text: "Cancel"
-			});
-			const save = () => {
-				const text = textarea.value.trim();
-				if (!text) {
-					textarea.focus();
-					return;
-				}
-				this.reviewNoteManager.updateNote(note, {
+			openInlineReplyForm(actions, {
+				submitLabel: "Accept",
+				value: acceptedBody(note),
+				onSubmit: (text) => this.reviewNoteManager.updateNote(note, {
 					disposition: "accepted",
 					accepted_body: text
-				});
-				restoreScroll();
-			};
-			accept.addEventListener("click", save);
-			textarea.addEventListener("keydown", (event) => {
-				if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-					event.preventDefault();
-					event.stopPropagation();
-					save();
+				}),
+				onLayout: () => actions.closest(".review-note")?.dispatchEvent(new Event("note-layout")),
+				onClose: () => {
+					if (targetEditor && scrollTop !== void 0) targetEditor.setScrollTop(scrollTop);
 				}
 			});
-			cancel.addEventListener("click", () => {
-				form.remove();
-				actions.closest(".review-note")?.dispatchEvent(new Event("note-layout"));
-				restoreScroll();
-			});
-			controls.append(accept, cancel);
-			form.append(textarea, controls);
-			actions.appendChild(form);
-			actions.closest(".review-note")?.dispatchEvent(new Event("note-layout"));
-			textarea.focus();
 		});
 		return edit;
 	}
 	showReviewNoteReplyForm(actions, note, discuss = false) {
-		if (actions.querySelector(".review-note-reply")) return;
-		const form = el("div", { className: "review-note-reply" });
-		const textarea = el("textarea", {
-			className: "review-note-reply-text",
-			attrs: { placeholder: discuss ? "Question about this note..." : "Reply to this note..." }
-		});
-		const controls = el("div", { className: "review-note-reply-actions" });
-		const save = el("button", {
-			className: "btn-primary review-note-btn",
-			text: discuss ? "Discuss" : "Queue"
-		});
-		const error = el("div", { className: "comment-error" });
-		error.hidden = true;
-		const cancel = el("button", {
-			className: "btn-secondary review-note-btn",
-			text: "Cancel"
-		});
-		save.addEventListener("click", async (event) => {
-			event.preventDefault();
-			event.stopPropagation();
-			const instruction = textarea.value.trim();
-			if (!instruction) {
-				textarea.focus();
-				return;
-			}
-			if (save.disabled) return;
-			save.disabled = true;
-			error.hidden = true;
-			try {
-				if (discuss) await this.discussionManager.send({
+		openInlineReplyForm(actions, {
+			submitLabel: discuss ? "Discuss" : "Reply",
+			placeholder: discuss ? "Question about this note..." : "Reply to this note...",
+			onSubmit: async (reply) => {
+				if (!discuss) {
+					this.addReviewNoteReply(note, reply);
+					return;
+				}
+				await this.discussionManager.send({
 					file: note.file,
 					line: note.line,
 					side: note.side,
-					body: instruction,
+					body: reply,
 					...note.commit_idx === void 0 ? {} : { commit_idx: note.commit_idx },
 					note: replyTarget(note)
 				});
-				else this.queueReviewNoteForAgent(note, instruction);
-				form.remove();
-			} catch (err) {
-				error.textContent = err instanceof DiscussionError && err.status === 409 ? "No agent is listening any more" : "Failed to send discussion. Try again.";
-				error.hidden = false;
-			} finally {
-				save.disabled = false;
-			}
+			},
+			onLayout: () => actions.closest(".review-note")?.dispatchEvent(new Event("note-layout"))
 		});
-		cancel.addEventListener("click", (event) => {
-			event.preventDefault();
-			event.stopPropagation();
-			form.remove();
-		});
-		controls.append(save, cancel);
-		form.append(error, textarea, controls);
-		actions.appendChild(form);
-		textarea.focus();
 	}
-	queueReviewNoteForAgent(note, instruction) {
+	addReviewNoteReply(note, reply) {
 		const comment = {
 			file: note.file,
 			line: note.line,
 			side: note.side,
-			body: instruction,
+			body: reply,
 			in_reply_to: replyTarget(note)
 		};
 		this.commentManager.addComment(note.commit_idx === void 0 ? comment : {
@@ -13822,10 +14099,6 @@ var PublishDialogMethods = class {
 			this.renderSubmitComments(preview, plainComments).then(() => {
 				if (generation !== rendering) preview.remove();
 			});
-			panel.appendChild(el("p", {
-				className: "submit-publish-note",
-				text: `Any unsubmitted drafts you have on ${revision.id} are published.`
-			}));
 			updateButton();
 			publish = async () => {
 				if (publishButton.disabled || publishButton.hidden) return;
@@ -13838,7 +14111,7 @@ var PublishDialogMethods = class {
 						headers: { "Content-Type": "application/json" },
 						body: JSON.stringify({
 							revision: revision.id,
-							comments: plainComments,
+							comments,
 							overall_comment: tabState.overall,
 							action: tabState.action
 						})
@@ -13942,8 +14215,13 @@ var SeriesMethods = class {
 		}));
 		return row;
 	}
+	stripCommits() {
+		const commits = this.seriesInfo?.commits ?? [];
+		if (this.seriesInfo?.is_series) return commits;
+		return commits.filter((c) => c.commit_hash || c.commit_message);
+	}
 	nextWaitingCommit() {
-		const commits = this.seriesInfo?.is_series ? this.seriesInfo.commits : [];
+		const commits = this.stripCommits();
 		for (let offset = 1; offset <= commits.length; offset++) {
 			const commit = commits[(this.currentCommitIdx + offset) % commits.length];
 			if (commit && this.phabRevisionStatus?.revisions.some((r) => r.commit_idxs.includes(commit.idx) && r.my_review === "waiting")) {
@@ -13958,7 +14236,8 @@ var SeriesMethods = class {
 		const container = document.getElementById("commit-strip");
 		const resizer = document.getElementById("commit-strip-resizer");
 		if (!container) return;
-		if (!this.seriesInfo?.is_series) {
+		const commits = this.stripCommits();
+		if (!this.seriesInfo || commits.length === 0) {
 			container.style.display = "none";
 			if (resizer) resizer.style.display = "none";
 			return;
@@ -13966,7 +14245,7 @@ var SeriesMethods = class {
 		container.style.display = "";
 		if (resizer) resizer.style.display = "";
 		clearEl(container);
-		const { commits, prs } = this.seriesInfo;
+		const { prs } = this.seriesInfo;
 		const nav = el("div", { className: "series-nav" });
 		const revisions = this.phabRevisionStatus?.revisions.filter((r) => commits.some((c) => r.commit_idxs.includes(c.idx)));
 		if (revisions?.some((r) => r.status)) {
@@ -14166,7 +14445,9 @@ var StackedViewMethods = class {
 	stackedItemVersion;
 	stackedScrollUnsubscribe;
 	stackedRenderToken;
-	stackedHydratedFiles;
+	stackedHydrations;
+	stackedInstances;
+	revealedStackedAnnotations;
 	stackedLastRangeSelection;
 	stackedFileScrollOffsets;
 	showStackedView() {
@@ -14271,6 +14552,40 @@ var StackedViewMethods = class {
 			block: "start"
 		});
 	}
+	async revealLineInStacked(index, side, line) {
+		await this.scrollToFileInStacked(index);
+		const file = this.files[index];
+		if (!file || !this.isStacked || this.currentFileIsCommit || this.currentFileIndex !== index) return;
+		const view = this.stackedCodeView;
+		const { parseDiffFromFile } = await loadDiffsRuntime();
+		await this.hydrateStackedFile(file, parseDiffFromFile);
+		if (view !== this.stackedCodeView || !this.isStacked || this.currentFileIsCommit || this.currentFileIndex !== index) return;
+		view?.render(true);
+		await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+		if (view !== this.stackedCodeView || this.currentFileIsCommit || this.currentFileIndex !== index) return;
+		const instance = this.stackedInstances.get(file.path);
+		if (instance) this.revealStackedLine(instance, line, this.toAnnotationSide(side));
+		view?.scrollTo({
+			type: "line",
+			id: this.stackedItemId(file.path),
+			lineNumber: line,
+			side: this.toAnnotationSide(side),
+			align: "center",
+			behavior: "instant"
+		});
+	}
+	revealStackedLine(instance, line, side) {
+		const options = instance.options;
+		instance.options = {
+			...options,
+			expansionLineCount: 3
+		};
+		try {
+			instance.revealLine(line, side);
+		} finally {
+			instance.options = options;
+		}
+	}
 	clearStackedView() {
 		this.stackedItemVersion ??= 0;
 		this.stackedScrollUnsubscribe?.();
@@ -14280,7 +14595,9 @@ var StackedViewMethods = class {
 		this.stackedViewOptions = null;
 		this.stackedItems = /* @__PURE__ */ new Map();
 		this.stackedFileMetadata = /* @__PURE__ */ new Map();
-		this.stackedHydratedFiles = /* @__PURE__ */ new Set();
+		this.stackedHydrations = /* @__PURE__ */ new Map();
+		this.stackedInstances = /* @__PURE__ */ new Map();
+		this.revealedStackedAnnotations = /* @__PURE__ */ new Map();
 		this.stackedLastRangeSelection = null;
 		this.stackedDraft = null;
 		this.stackedRenderToken = (this.stackedRenderToken ?? 0) + 1;
@@ -14348,11 +14665,36 @@ var StackedViewMethods = class {
 			onSelectedLinesChange: (selection) => this.rememberStackedSelection(selection),
 			onLineSelected: (range, context) => this.showStackedDraftFromSelection(this.pathFromCodeViewContext(context), range),
 			renderAnnotation: (annotation) => this.renderStackedAnnotation(annotation),
-			onPostRender: (_node, _instance, phase, context) => {
-				if (phase !== "unmount") {
-					const path = this.pathFromCodeViewContext(context);
-					this.hydrateStackedFile(this.files.find((file) => file.path === path), parseDiffFromFile);
+			onPostRender: (_node, instance, phase, context) => {
+				const path = this.pathFromCodeViewContext(context);
+				if (phase === "unmount") {
+					this.stackedInstances.delete(path);
+					return;
 				}
+				if (!("revealLine" in instance)) return;
+				this.stackedInstances.set(path, instance);
+				queueMicrotask(() => {
+					if (this.stackedInstances.get(path) !== instance) return;
+					if (this.stackedFileMetadata.get(path)?.isPartial) return;
+					let revealed = this.revealedStackedAnnotations.get(path);
+					if (!revealed) {
+						revealed = /* @__PURE__ */ new Set();
+						this.revealedStackedAnnotations.set(path, revealed);
+					}
+					for (const annotation of this.stackedAnnotationsForFile(path)) {
+						const metadata = annotation.metadata;
+						const id = metadata.kind === "comment" ? `comment:${metadata.index}` : metadata.kind === "review-note" ? `note:${metadata.thread[0].id ?? metadata.thread[0].body}` : metadata.kind === "discussion" ? `discussion:${metadata.discussion.id}` : "draft";
+						const key = JSON.stringify([
+							id,
+							annotation.side,
+							annotation.lineNumber
+						]);
+						if (revealed.has(key)) continue;
+						revealed.add(key);
+						this.revealStackedLine(instance, annotation.lineNumber, annotation.side);
+					}
+				});
+				this.hydrateStackedFile(this.files.find((file) => file.path === path), parseDiffFromFile);
 			},
 			unsafeCSS: this.stackedDiffsCss()
 		};
@@ -14369,6 +14711,7 @@ var StackedViewMethods = class {
 	}
 	updateStackedDiffStyle() {
 		if (!this.stackedCodeView || !this.stackedViewOptions) return;
+		this.revealedStackedAnnotations.clear();
 		this.stackedViewOptions = {
 			...this.stackedViewOptions,
 			diffStyle: this.stackedDiffStyle()
@@ -14394,8 +14737,14 @@ var StackedViewMethods = class {
 		return item;
 	}
 	async hydrateStackedFile(file, parseDiffFromFile) {
-		if (!file || file.is_binary || this.stackedHydratedFiles.has(file.path)) return;
-		this.stackedHydratedFiles.add(file.path);
+		if (!file || file.is_binary) return;
+		const pending = this.stackedHydrations.get(file.path);
+		if (pending) return pending;
+		const hydration = this.hydrateStackedFileContents(file, parseDiffFromFile);
+		this.stackedHydrations.set(file.path, hydration);
+		return hydration;
+	}
+	async hydrateStackedFileContents(file, parseDiffFromFile) {
 		const renderToken = this.stackedRenderToken;
 		const generation = this.commitLoadGeneration;
 		const view = this.stackedCodeView;
@@ -14409,6 +14758,7 @@ var StackedViewMethods = class {
 			annotations: this.stackedAnnotationsForFile(file.path),
 			version: ++this.stackedItemVersion
 		};
+		this.revealedStackedAnnotations.delete(file.path);
 		this.stackedFileMetadata.set(file.path, metadata);
 		this.stackedItems.set(file.path, nextItem);
 		if (this.stackedCodeView?.updateItem(nextItem)) this.stackedCodeView.render(true);
@@ -14564,33 +14914,14 @@ var StackedViewMethods = class {
 			return wrap;
 		}
 		if (metadata.kind === "review-note") {
-			const wrap = el("div", { className: `stacked-annotation stacked-review-note-${metadata.note.side}` });
-			wrap.appendChild(this.buildReviewNoteNode(metadata.note));
+			const wrap = el("div", { className: `stacked-annotation stacked-review-note-${metadata.thread[0].side}` });
+			wrap.appendChild(this.buildReviewNoteThreadNode(metadata.thread));
 			return wrap;
 		}
 		return this.buildCommentAnnotation(metadata.comment, metadata.index);
 	}
 	buildDraftAnnotation(draft) {
-		const form = el("div", { className: "stacked-comment-form" });
-		const ta = document.createElement("textarea");
-		ta.className = "stacked-comment-ta";
-		ta.placeholder = "Add a comment...";
-		ta.rows = 3;
-		const firstRender = !draft.textarea;
-		draft.textarea = ta;
-		ta.value = draft.body ?? "";
-		ta.addEventListener("input", () => {
-			draft.body = ta.value;
-		});
 		const { discussion } = draft;
-		const save = el("button", {
-			className: "stacked-comment-save btn-primary",
-			text: "Save"
-		});
-		const cancel = el("button", {
-			className: "stacked-comment-cancel btn-secondary",
-			text: "Cancel"
-		});
 		const reset = () => {
 			if (this.stackedDraft !== draft) return;
 			this.stackedDraft = null;
@@ -14598,33 +14929,9 @@ var StackedViewMethods = class {
 			this.stackedCodeView?.clearSelectedLines({ notify: false });
 			this.renderStackedComments();
 		};
-		const discuss = el("button", {
-			className: "stacked-comment-discuss btn-secondary discuss-btn",
-			text: "Discuss"
-		});
-		const summarize = discussion ? el("button", {
-			className: "stacked-comment-summarize btn-secondary summarize-btn",
-			text: draft.summarizing ? "Summarizing…" : "Summarize",
-			attrs: { disabled: draft.summarizing }
-		}) : null;
-		const error = el("div", {
-			className: "comment-error",
-			attrs: { hidden: true }
-		});
-		const doSave = async () => {
-			const body = ta.value.trim();
-			if (!body) {
-				ta.focus();
-				return;
-			}
+		const doSave = async (body) => {
 			const commitIdx = this.seriesInfo?.is_series ? this.currentCommitIdx : void 0;
-			if (discussion) try {
-				await this.deleteDiscussion(discussion);
-			} catch (err) {
-				error.textContent = err instanceof Error ? err.message : "Failed to delete discussion";
-				error.hidden = false;
-				return;
-			}
+			if (discussion) await this.deleteDiscussion(discussion);
 			const comment = {
 				file: draft.file,
 				line: draft.line,
@@ -14637,16 +14944,34 @@ var StackedViewMethods = class {
 			});
 			reset();
 		};
-		const sendDiscussion = async () => {
-			const body = ta.value.trim();
-			if (!body) {
-				ta.focus();
-				return;
+		const summarize = {
+			label: "Summarize",
+			className: "summarize-btn",
+			busyLabel: "Summarizing…",
+			busy: draft.summarizing,
+			needsText: false,
+			run: async () => {
+				draft.summarizing = true;
+				delete draft.error;
+				try {
+					draft.body = await this.summarizeDiscussion(discussion);
+				} catch (err) {
+					draft.error = err instanceof DiscussionError && err.status === 409 ? "No agent is listening any more" : "Failed to request a summary. Try again.";
+				} finally {
+					delete draft.summarizing;
+				}
+				if (this.stackedDraft === draft) this.renderStackedComments();
 			}
-			if (discuss.disabled) return;
-			discuss.disabled = true;
-			error.hidden = true;
-			try {
+		};
+		const discuss = {
+			label: "Discuss",
+			className: "discuss-btn",
+			failure: "Failed to send discussion. Try again.",
+			altShortcut: {
+				hint: `${MOD_KEY_LABEL}+Alt+Enter to discuss`,
+				enabled: () => this.agentAttached
+			},
+			run: async (body) => {
 				await this.discussionManager.send({
 					file: draft.file,
 					line: draft.line,
@@ -14654,63 +14979,36 @@ var StackedViewMethods = class {
 					body
 				});
 				reset();
-			} catch (err) {
-				error.textContent = err instanceof DiscussionError && err.status === 409 ? "No agent is listening any more" : "Failed to send discussion. Try again.";
-				error.hidden = false;
-			} finally {
-				discuss.disabled = false;
 			}
 		};
-		discuss.addEventListener("click", () => void sendDiscussion());
-		summarize?.addEventListener("click", async () => {
-			draft.summarizing = true;
-			summarize.disabled = true;
-			summarize.textContent = "Summarizing…";
-			error.hidden = true;
-			try {
-				const body = await this.summarizeDiscussion(discussion);
-				delete draft.summarizing;
-				if (this.stackedDraft === draft) {
-					draft.body = body;
-					this.renderStackedComments();
-				}
-			} catch (err) {
-				delete draft.summarizing;
-				summarize.disabled = false;
-				summarize.textContent = "Summarize";
-				error.textContent = err instanceof DiscussionError && err.status === 409 ? "No agent is listening any more" : "Failed to request a summary. Try again.";
-				error.hidden = false;
+		const form = buildCommentForm({
+			className: "stacked-comment-form",
+			placeholder: "Add a comment...",
+			value: draft.body,
+			error: draft.error,
+			submit: {
+				label: "Save",
+				run: doSave
+			},
+			alternatives: [discussion ? summarize : discuss],
+			onCancel: reset,
+			onInput: (text) => {
+				draft.body = text;
 			}
 		});
-		save.addEventListener("click", () => void doSave());
-		cancel.addEventListener("click", () => {
-			reset();
-		});
-		ta.addEventListener("keydown", (event) => {
-			if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-				event.preventDefault();
-				if (event.altKey) {
-					if (this.agentAttached && !discussion) sendDiscussion();
-					return;
-				}
-				doSave();
-			} else if (event.key === "Escape") reset();
-		});
-		form.append(ta, error, el("div", { className: "stacked-comment-actions" }, [
-			discussion ? summarize : discuss,
-			save,
-			cancel
-		]));
+		const firstRender = !draft.textarea;
+		draft.textarea = form.textarea;
 		if (firstRender) queueMicrotask(() => {
-			if (this.stackedDraft === draft && ta.isConnected) ta.focus();
+			if (this.stackedDraft === draft && form.textarea.isConnected) form.textarea.focus();
 		});
-		return form;
+		return form.root;
 	}
 	buildCommentAnnotation(comment, index) {
-		const box = el("div", { className: "stacked-comment-box" });
+		const reply = comment.in_reply_to;
+		const box = el("div", { className: reply ? "stacked-comment-box stacked-comment-reply" : "stacked-comment-box" });
 		const meta = el("div", {
 			className: "stacked-comment-meta",
-			text: `${comment.side} line ${commentLineLabel(comment)}`
+			text: reply ? `Reply${reply.author ? ` to ${reply.author}` : ""}` : `${comment.side} line ${commentLineLabel(comment)}`
 		});
 		const body = el("div", {
 			className: "stacked-comment-body",
@@ -14726,36 +15024,24 @@ var StackedViewMethods = class {
 			text: "Delete"
 		});
 		edit.addEventListener("click", () => {
-			const ta = document.createElement("textarea");
-			ta.className = "stacked-comment-ta";
-			ta.rows = 3;
-			ta.value = comment.body;
-			const save = el("button", {
-				className: "btn-primary",
-				text: "Save"
+			const form = buildCommentForm({
+				className: "stacked-comment-form",
+				value: comment.body,
+				submit: {
+					label: "Save",
+					run: (newBody) => this.commentManager.updateComment(index, newBody)
+				},
+				alternatives: [{
+					label: "Delete",
+					variant: "danger",
+					className: "delete-btn",
+					needsText: false,
+					run: () => this.commentManager.removeComment(index)
+				}],
+				onCancel: () => this.renderStackedComments()
 			});
-			const cancel = el("button", {
-				className: "btn-secondary",
-				text: "Cancel"
-			});
-			const saveEdit = () => {
-				const newBody = ta.value.trim();
-				if (!newBody) {
-					ta.focus();
-					return;
-				}
-				this.commentManager.updateComment(index, newBody);
-			};
-			save.addEventListener("click", saveEdit);
-			cancel.addEventListener("click", () => this.renderStackedComments());
-			ta.addEventListener("keydown", (event) => {
-				if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-					event.preventDefault();
-					if (!event.altKey) saveEdit();
-				} else if (event.key === "Escape") this.renderStackedComments();
-			});
-			box.replaceChildren(meta, ta, el("div", { className: "stacked-comment-actions-row" }, [save, cancel]));
-			ta.focus();
+			box.replaceChildren(meta, form.root);
+			form.textarea.focus();
 		});
 		del.addEventListener("click", () => this.commentManager.removeComment(index));
 		actions.append(edit, del);
@@ -14764,7 +15050,7 @@ var StackedViewMethods = class {
 	}
 	stackedAnnotationsForFile(path) {
 		const annotations = [];
-		this.commentManager.getCommentsForFileIndexed(path).forEach(({ comment, index }) => {
+		const pushComment = ({ comment, index }) => {
 			annotations.push({
 				side: this.toAnnotationSide(comment.side),
 				lineNumber: commentEndLine(comment),
@@ -14774,17 +15060,31 @@ var StackedViewMethods = class {
 					index
 				}
 			});
+		};
+		const comments = this.commentManager.getCommentsForFileIndexed(path);
+		const replies = /* @__PURE__ */ new Map();
+		const others = [];
+		comments.forEach((entry) => {
+			const id = entry.comment.in_reply_to?.id;
+			if (id) replies.set(id, [...replies.get(id) ?? [], entry]);
+			else others.push(entry);
 		});
-		this.reviewNoteManager.getNotesForFile(path).forEach((note) => {
+		this.reviewNoteManager.getThreadsForFile(path).forEach((thread) => {
+			const root = thread[0];
 			annotations.push({
-				side: this.toAnnotationSide(note.side),
-				lineNumber: commentEndLine(note),
+				side: this.toAnnotationSide(root.side),
+				lineNumber: commentEndLine(root),
 				metadata: {
 					kind: "review-note",
-					note
+					thread
 				}
 			});
+			for (const note of thread) if (note.id) {
+				replies.get(note.id)?.forEach(pushComment);
+				replies.delete(note.id);
+			}
 		});
+		[...others, ...[...replies.values()].flat()].forEach(pushComment);
 		this.discussionManager.getForFile(path).forEach((discussion) => {
 			annotations.push({
 				side: this.toAnnotationSide(discussion.side),
@@ -14907,6 +15207,8 @@ function applyMixin(TargetClass, MethodsClass) {
 }
 var MonacoApp = class {
 	agentAttached = false;
+	commitMessageOpen = false;
+	commitMessageDrafts = /* @__PURE__ */ new Map();
 	publishedCommentKeys = /* @__PURE__ */ new Set();
 	publishedNoteIds = /* @__PURE__ */ new Set();
 	publishedRevisionIds = /* @__PURE__ */ new Set();
@@ -15009,13 +15311,20 @@ var MonacoApp = class {
 		this.commentManager.onChange(() => {
 			this.persistComments();
 			this.updateUI();
+			this.revealMonacoAnnotationLines();
+			this.updateDecorations();
 			if (this.isStacked) this.renderStackedComments();
+			this.renderCommitMessagePanel();
+			if (this.currentFileIsCommit) this.loadCommitView();
 		});
 		this.discussionManager.onChange(() => {
+			if (this.currentFileIsCommit) this.loadCommitView();
+			this.renderCommitMessagePanel();
 			this.renderReviewNotes();
 			this.renderFileList();
 		});
 		this.reviewNoteManager.onChange(() => {
+			this.renderCommitMessagePanel();
 			this.persistComments();
 			this.renderReviewNotes();
 			this.renderFileList();
@@ -15324,6 +15633,7 @@ var MonacoApp = class {
 		});
 		$$1("#help-btn")?.addEventListener("click", () => this.showKeyboardHelp());
 		this.setupRequestReview();
+		this.setupCommitMessagePanel();
 		this.setupConnectAgent();
 		$$1("#submit-review")?.addEventListener("click", () => {
 			this.showSubmitConfirmation();
