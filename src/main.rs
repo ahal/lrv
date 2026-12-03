@@ -1,16 +1,9 @@
-mod config;
-mod diff;
-mod github;
-mod phab_mcp;
-mod phabricator;
-mod server;
-mod skill;
-mod store;
-mod themes;
-
 use anyhow::{Context, Result};
 use clap::{ArgAction, Parser};
-use lrv::{agent, discovery, launch, netutil, output, review_context, types};
+use lrv::{
+    agent, config, diff, discovery, github, launch, netutil, output, phabricator, repository,
+    server, skill, store, types,
+};
 use moz_cli_version_check::VersionChecker;
 use std::collections::HashMap;
 use std::env;
@@ -22,14 +15,13 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Mutex, Notify};
 use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::output::OutputFormat;
-use crate::phabricator::{PhabricatorClient, Publisher, RevisionStatusInfo};
-use crate::server::{create_router, AppState};
-use crate::types::{
+use lrv::output::OutputFormat;
+use lrv::phabricator::{PhabricatorClient, Publisher, RevisionStatusInfo};
+use lrv::server::{create_router, AppState};
+use lrv::types::{
     assign_note_ids, tag_single_commit_notes, DiffResponse, PrInfo, ProjectContext, ReviewNote,
     Side,
 };
-use lrv::repository;
 
 fn get_project_context() -> ProjectContext {
     let current_directory = std::env::current_dir().ok();
@@ -215,10 +207,6 @@ struct Args {
     #[arg(long)]
     review_notes_file: Vec<String>,
 
-    /// Load Phabricator comments from the markdown output of mcp__moz__get_phabricator_revision
-    #[arg(long = "phab-mcp-comments")]
-    phab_mcp_comments: Option<String>,
-
     /// Load GitHub PR review comments from a JSON file (output of `gh api repos/OWNER/REPO/pulls/N/comments`)
     #[arg(long = "github-pr-comments")]
     github_pr_comments: Option<String>,
@@ -390,7 +378,7 @@ impl Drop for Spinner {
 
 // Fetch all diffs for a jj series in one subprocess call and parse them.
 // Returns diffs in revset order (oldest first, matching --reversed).
-fn get_series_diffs_jj(revset: &str, working_dir: &str) -> Result<Vec<crate::types::DiffResponse>> {
+fn get_series_diffs_jj(revset: &str, working_dir: &str) -> Result<Vec<DiffResponse>> {
     let template = concat!(
         r#"concat("Commit ID: ", commit_id, "\nAuthor: ", author.name(), "#,
         r#"" <", author.email(), "> (", author.timestamp().format("%Y-%m-%d %H:%M:%S"), ")\n\n", indent("    ", description), "\n\n")"#
@@ -1284,7 +1272,6 @@ async fn main() -> Result<()> {
     };
     // Explicitly requested comments win; fetching on top of them would duplicate notes.
     let explicit_comments = !args.phab_revisions.is_empty()
-        || args.phab_mcp_comments.is_some()
         || args.github_pr_comments.is_some()
         || args.github_pr.is_some();
     let config_fetch = user_config.auto_fetch_comments && !explicit_comments;
@@ -1353,11 +1340,6 @@ async fn main() -> Result<()> {
             Some(notes) => review_notes.extend(notes.iter().cloned()),
             None => eprintln!("warning: no commit has a Differential Revision trailer"),
         }
-    }
-    if let Some(path) = &args.phab_mcp_comments {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read Phabricator MCP comments file: {}", path))?;
-        review_notes.extend(phab_mcp::parse_phab_mcp_output(&text)?);
     }
     if let Some(path) = &args.github_pr_comments {
         review_notes.extend(github::load_github_notes(path, &diffs)?);
@@ -1468,7 +1450,7 @@ async fn main() -> Result<()> {
         notes_version: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
         agent_token: Arc::from(agent_token.clone()),
         agent: agent::AgentChannel::new(agent::lease_from_env()),
-        launcher: lrv::launch::AgentLauncher::new(),
+        launcher: launch::AgentLauncher::new(),
         diffs: Arc::new(diffs),
         comments: Arc::new(Mutex::new(Vec::new())),
         overall_comment: Arc::new(Mutex::new(None)),
@@ -1489,7 +1471,7 @@ async fn main() -> Result<()> {
 
     // Eagerly prefetch old-side contents for all commits in background
     for i in 0..state.diffs.len() {
-        tokio::spawn(crate::server::prefetch_old_files(state.clone(), i));
+        tokio::spawn(server::prefetch_old_files(state.clone(), i));
     }
 
     // Determine bind addresses

@@ -22,7 +22,7 @@ just setup-e2e   # first time only
 
 ## Architecture
 
-Backend: `main.rs` (CLI), `server.rs` (routes), `diff.rs` (parsing), `types.rs`, `output.rs`, `config.rs`, `github.rs`, `phab_mcp.rs`, `phabricator.rs`, `store.rs` (SQLite comment persistence).
+Backend: `main.rs` (CLI), `server.rs` (routes), `diff.rs` (parsing), `types.rs`, `output.rs`, `config.rs`, `github.rs`, `phabricator.rs`, `store.rs` (SQLite comment persistence).
 
 Frontend (`web/src/`): `monaco-app.ts` (entry), `file-loading-methods.ts`, `stacked-view-methods.ts`, `comments-ui-methods.ts`, `commit-methods.ts`, `series-methods.ts`, `comment-draft-storage.ts`, `themes.ts`.
 
@@ -49,7 +49,7 @@ Shared behaviour (shortcuts, validation, errors) lives in `comment-form.ts`; whi
 - **Comment drafts**: IndexedDB, keyed by `working_directory + git_branch + jj_change_id` (stable across amends), with note dispositions alongside. On reload a banner asks before restoring, and IndexedDB writes pause until it's answered so the saved draft survives.
 - **Comment persistence**: every change is mirrored to SQLite (`store.rs`, one session per run) via `POST /api/comments/sync`. Finish freezes the session. Read back with `--list-reviews` / `--recover`.
 - **jj**: `diff.rs` parses `Change ID:` from `jj show --git` for stable draft keys. For a series, files are fetched at the parent of the bottom commit and each commit's hunks applied forward, so the revset need not end at `@`.
-- **Added-file dimming**: `file-added-view` / `stacked-file-added` dim only entirely new files, using `color-mix()` so it works with any theme.
+- **Added-file dimming**: `file-added-view` dims entirely new files in the Monaco view, using `color-mix()` so it works with any theme.
 - **GitHub PRs**: detection asks `gh` for the open PRs of every commit; a commit in several PRs belongs to the lowest number, and PR-level notes go on the PR's last commit. The commit strip groups contiguous commits under PR headers.
 - **Phabricator publishing**: `check_diff_matches` compares Git blob ids from the local `index` lines with blobs hashed from `differential.querydiffs` hunks, so base commit and diff algorithm don't matter. Inlines, comment and verdict go in one `differential.revision.edit`, which fails as a whole. Host notes' `id` is the comment PHID, so a reply publishes as a threaded `replyToCommentPHID` inline.
 - **Phabricator review status**: `my_review` (`waiting`/`done`/`none`), `via_group` and pending reviewer counts come from the reviewers attachment and a viewer `responsiblePHIDs` search; project names and membership are not fetched. The series strip marks reviews waiting on you with an eye icon and shows each revision's status on the meta line; the summary line's link jumps to the next waiting one.
@@ -67,7 +67,6 @@ Shared behaviour (shortcuts, validation, errors) lives in `comment-form.ts`; whi
 --listen [--listen-timeout <secs>]    wait for discussion comments from this repo's running review; prints {"status": events|timeout|ended}
 --github-pr-comments <path>        pipe output of: gh api repos/OWNER/REPO/pulls/N/comments
 --github-pr [<N|O/R#N|url>]        fetch a PR's comments with gh; no value = detect PRs of every commit
---phab-mcp-comments <path>         pipe output of: mcp__moz__get_phabricator_revision
 --phab-revision [<D123>]           fetch via Conduit API (needs PHABRICATOR_API_KEY or ~/.arcrc); no value = detect from trailer
 --list-reviews                     list stored review sessions
 --recover [<id>]                   print a stored session's comments
