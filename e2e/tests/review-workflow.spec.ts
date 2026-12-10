@@ -1190,7 +1190,7 @@ test.describe('Review Workflow E2E', () => {
     await expect.poll(() => commentDraftCount(page)).toBe(1);
     await page.reload();
     await page.locator('#restore-yes-btn').click();
-    await expect(page.locator('#comment-count')).toHaveText('0');
+    await expect(page.locator('#comment-count')).toHaveText('3');
     await expect(page.locator('.review-note-status-accepted')).toHaveCount(1);
     await page.locator('#submit-review').click();
     await expect(page.locator('.submit-review-modal')).toContainText(
@@ -1215,10 +1215,10 @@ test.describe('Review Workflow E2E', () => {
     const note = page.locator('.review-note').first();
     await note.locator('button', { hasText: 'Accept' }).click();
     await expect(note).toContainText('Accepted');
-    await expect(page.locator('#comment-count')).toHaveText('0');
+    await expect(page.locator('#comment-count')).toHaveText('3');
     await note.locator('button', { hasText: 'Undo' }).click();
     await expect(note.locator('button', { hasText: 'Accept' })).toHaveCount(1);
-    await expect(page.locator('#comment-count')).toHaveText('0');
+    await expect(page.locator('#comment-count')).toHaveText('3');
   });
 
   test('preloader hides once the stacked view renders at startup', async ({ page }) => {

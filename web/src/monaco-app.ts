@@ -233,6 +233,7 @@ export class MonacoApp {
       this.renderFileList();
     });
     this.reviewNoteManager.onChange(() => {
+      this.updateUI();
       this.renderCommitMessagePanel();
       this.persistComments();
       this.renderReviewNotes();
@@ -712,6 +713,7 @@ export class MonacoApp {
 
     this.setupRequestReview();
     this.setupCommitMessagePanel();
+    this.updateUI();
     this.setupConnectAgent();
 
     $('#submit-review')?.addEventListener('click', () => {

@@ -15,6 +15,7 @@ import type { editor } from 'monaco-editor';
 type EditorSelection = NonNullable<ReturnType<editor.IStandaloneCodeEditor['getSelection']>>;
 
 export class CommentsUIMethods {
+  declare reviewNoteManager: AppContext['reviewNoteManager'];
   declare editor: AppContext['editor'];
   declare files: AppContext['files'];
   declare currentFileIndex: number;
@@ -252,7 +253,9 @@ export class CommentsUIMethods {
   }
 
   updateUI() {
-    const count = this.commentManager.getComments().length;
+    const count =
+      this.commentManager.getCommentsForCommitIndexed().length +
+      this.reviewNoteManager.getNotesForCommit().length;
     const countEl = document.getElementById('comment-count');
     if (countEl) {
       countEl.textContent = count.toString();
