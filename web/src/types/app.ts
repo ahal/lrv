@@ -233,6 +233,8 @@ export interface AppContext {
   toggleCommentsPanel(): void;
   renderCommentsPanel(): void;
   openDiffFile(index: number, focus?: { side: Side; line: number }): Promise<void>;
+  openOverallComposer(): void;
+  buildCommitLineDraft(draft: CommitMessageDraft): HTMLElement;
   updateUI(): void;
   showStackedView(): void;
   hideStackedView(): void;

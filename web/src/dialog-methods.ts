@@ -491,11 +491,11 @@ export class DialogMethods {
     }
 
     const summaryField = el('div', { className: 'submit-summary-field' }, [
-      el('label', { className: 'submit-summary-label', text: 'Overall feedback' }),
+      el('label', { className: 'submit-summary-label', text: 'Instructions for the agent' }),
     ]);
     const summaryInput = el('textarea', {
       className: 'submit-summary-input',
-      attrs: { placeholder: 'Final global comment before finishing…' },
+      attrs: { placeholder: 'Printed with the comments for whoever applies them…' },
     }) as HTMLTextAreaElement;
     summaryInput.value = this.overallReviewComment;
     summaryField.appendChild(summaryInput);

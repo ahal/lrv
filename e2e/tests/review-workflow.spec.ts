@@ -347,6 +347,9 @@ test.describe('Review Workflow E2E', () => {
     await toggle.click();
     await expect(drawer).toHaveCSS('width', '480px');
     await expect(diff).toHaveCSS('width', '1160px');
+    await drawer.getByRole('button', { name: 'Write an overall comment' }).click();
+    const draft = drawer.locator('textarea');
+    await draft.fill('Keep this draft while resizing');
     const bounds = (await handle.boundingBox())!;
     const x = bounds.x + bounds.width / 2;
     await page.mouse.move(x, bounds.y + 40);
@@ -363,6 +366,7 @@ test.describe('Review Workflow E2E', () => {
     await expect(diff).toHaveCSS('width', '1100px');
     await page.locator('#toggle-view').click();
     await expect(diff).toHaveCSS('width', '1080px');
+    await expect(draft).toHaveValue('Keep this draft while resizing');
     await page.keyboard.press('Escape');
     await expect(drawer).toBeVisible();
     await page.setViewportSize({ width: 1500, height: 900 });
@@ -1631,15 +1635,17 @@ test.describe('Review Workflow E2E', () => {
       return app?.files?.length > 0 && app?.commentDraftKey;
     });
 
-    await page.evaluate(() => {
-      const app = (window as any).__APP;
-      app.commentManager.addComment({
-        file: app.files[0].path,
-        line: 1,
-        side: 'new',
-        body: 'Keep this comment after reload',
-      });
-    });
+    await page.locator('#comments-toggle').click();
+    const overall = page.locator('#comments-overall');
+    await overall.getByRole('button', { name: 'Write an overall comment' }).click();
+    await overall.locator('textarea').fill('Keep this comment after reload');
+    await overall.locator('textarea').press('ControlOrMeta+Enter');
+    await expect(overall.locator('.overview-comment-body')).toHaveText(
+      'Keep this comment after reload',
+    );
+    await expect
+      .poll(async () => (await recoverStoredComments()).map((c) => c.body))
+      .toEqual(['Keep this comment after reload']);
 
     await expect(page.locator('#comment-count')).toHaveText('1');
     await expect.poll(() => commentDraftCount(page)).toBe(1);
@@ -1650,10 +1656,26 @@ test.describe('Review Workflow E2E', () => {
     await page.locator('#restore-yes-btn').click();
 
     await expect(page.locator('#comment-count')).toHaveText('1');
+    await expect(page.locator('#comments-panel')).toBeHidden();
+    await page.locator('#comments-toggle').click();
+    await expect(overall.locator('.overview-comment-body')).toHaveText(
+      'Keep this comment after reload',
+    );
     await page.locator('#submit-review').click();
-    await expect(page.locator('text=Keep this comment after reload')).toBeVisible();
+    await expect(page.locator('.submit-review-modal')).toContainText(
+      'Keep this comment after reload',
+    );
 
+    const completed = page.waitForRequest('**/api/complete');
     await page.locator('.confirm-submit-btn').click();
+    expect((await completed).postDataJSON().comments).toEqual([
+      expect.objectContaining({
+        file: '(commit)',
+        line: 1,
+        side: 'new',
+        body: 'Keep this comment after reload',
+      }),
+    ]);
     await expect(page.locator('text=Review finished')).toBeVisible({ timeout: 3000 });
     await expect.poll(() => commentDraftCount(page)).toBe(0);
   });

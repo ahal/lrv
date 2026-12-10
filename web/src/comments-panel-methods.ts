@@ -69,7 +69,9 @@ export class CommentsPanelMethods {
   declare buildDiscussionNode: (discussion: Discussion) => HTMLElement;
   declare commentsPanelOpen: AppContext['commentsPanelOpen'];
   declare isInline: AppContext['isInline'];
+  declare commitMessageDrafts: AppContext['commitMessageDrafts'];
   declare commitMessageOpen: AppContext['commitMessageOpen'];
+  declare buildCommitLineDraft: AppContext['buildCommitLineDraft'];
   declare renderCommitMessagePanel: AppContext['renderCommitMessagePanel'];
 
   setupCommentsPanel() {
@@ -126,6 +128,24 @@ export class CommentsPanelMethods {
     }
   }
 
+  openOverallComposer() {
+    this.commitMessageOpen = false;
+    const commitIdx = this.commentManager.currentCommitIdx;
+    const draft = this.commitMessageDrafts.get(commitIdx);
+    if (!draft || draft.line !== 1) {
+      this.commitMessageDrafts.set(commitIdx, { line: 1, body: '', focus: true });
+    } else {
+      draft.focus = true;
+    }
+    if (!this.commentsPanelOpen) {
+      this.toggleCommentsPanel();
+    } else {
+      this.renderCommentsPanel();
+    }
+    this.renderCommitMessagePanel();
+    document.getElementById('comments-overall')?.scrollIntoView({ block: 'nearest' });
+  }
+
   renderCommentsPanel() {
     if (!this.commentsPanelOpen) {
       return;
@@ -134,6 +154,9 @@ export class CommentsPanelMethods {
     if (!panel) {
       return;
     }
+    const focused = panel.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement)
+      : null;
     clearEl(panel);
     const fileOrder = new Map(this.files.map((file, index) => [file.path, index]));
     const order = (entry: ReviewComment) =>
@@ -187,6 +210,7 @@ export class CommentsPanelMethods {
         this.buildOverviewLocation(thread),
         this.buildDiscussionNode(thread),
       ]);
+    const draft = this.commitMessageDrafts.get(this.commentManager.currentCommitIdx);
     const close = el('button', {
       text: '×',
       attrs: { id: 'comments-close', type: 'button', 'aria-label': 'Close comments' },
@@ -199,12 +223,15 @@ export class CommentsPanelMethods {
         el('h2', { text: 'Overall comments' }),
         close,
         ...comments
-          .filter(({ comment }) => isOverallComment(comment))
+          .filter(({ comment }) => isOverallComment(comment) && comment !== draft?.editComment)
           .map(({ comment, index }) => this.buildOverviewCommentRow(comment, index)),
         ...notes.filter(isOverallComment).map(buildNoteRow),
         ...standalone.filter(isOverallComment).map(buildDiscussionRow),
       ],
     );
+    const write = el('button', { className: 'overall-compose', text: 'Write an overall comment…' });
+    write.onclick = () => this.openOverallComposer();
+    overall.appendChild(draft?.line === 1 ? this.buildCommitLineDraft(draft) : write);
     panel.appendChild(overall);
     appendSection('Your comments', [
       ...comments
@@ -216,6 +243,9 @@ export class CommentsPanelMethods {
       'Inline comments',
       notes.filter((note) => !isOverallComment(note)).map(buildNoteRow),
     );
+    if (focused?.isConnected) {
+      focused.focus({ preventScroll: true });
+    }
     if (comments.length === 0 && notes.length === 0 && discussions.length === 0) {
       panel.appendChild(el('div', { className: 'overview-empty', text: 'No comments yet.' }));
     }
@@ -245,10 +275,21 @@ export class CommentsPanelMethods {
   private buildOverviewCommentRow(comment: ReviewComment, index: number) {
     const del = el('button', { className: 'btn-danger', text: 'Delete' });
     del.onclick = () => this.commentManager.removeComment(index);
+    const edit = el('button', { className: 'btn-secondary', text: 'Edit' });
+    edit.onclick = () => {
+      this.commitMessageDrafts.set(this.commentManager.currentCommitIdx, {
+        line: 1,
+        body: comment.body,
+        editComment: comment,
+        focus: true,
+      });
+      this.openOverallComposer();
+    };
     return el('div', { className: 'overview-comment' }, [
       this.buildOverviewLocation(comment),
       el('div', { className: 'overview-comment-content' }, [
         el('div', { className: 'overview-comment-body', text: commentDisplayText(comment) }),
+        ...(isOverallComment(comment) ? [edit] : []),
         del,
       ]),
     ]);

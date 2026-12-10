@@ -873,11 +873,6 @@ body {
   font-size: 12px;
 }
 
-.commit-summary-help {
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
 .commit-view-empty {
   color: var(--text-secondary);
   font-size: 12px;
@@ -2687,6 +2682,23 @@ body.agent-attached .review-note-reply-btn {
   border-bottom: 1px solid var(--border-color);
   font-size: 16px;
   font-weight: 600;
+}
+
+.overall-compose {
+  padding: 10px 12px;
+  text-align: left;
+  font: 13px var(--font-sans);
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: text;
+}
+
+.overall-compose:hover,
+.overall-compose:focus-visible {
+  color: var(--text-primary);
+  border-color: var(--accent-color);
 }
 
 .overview-comment,

@@ -1,29 +1,27 @@
 import { clearEl, el } from './dom';
-import { commentDisplayText, commentEndLine, commentLineLabel, commentStartLine } from './comments';
+import { commentDisplayText, commentEndLine, commentLineLabel, isOverallComment } from './comments';
 import type { ReviewComment } from './comments';
 import { appendLinkifiedText } from './linkify';
-import { openModal } from './modal';
 import { MOD_KEY_LABEL } from './platform';
 import type { AppContext, CommitMessageDraft } from './types/app';
 import { buildCommentForm, type CommentFormAction } from './comment-form';
 import type { Discussion } from './discussions';
 import type { ReviewNote } from './review-notes';
 
+// Keep the live form (including errors and pending actions) across Comments view updates.
+const draftForms = new WeakMap<CommitMessageDraft, HTMLElement>();
+
 export class CommitMethods {
   declare commentManager: AppContext['commentManager'];
   declare reviewNoteManager: AppContext['reviewNoteManager'];
   declare currentFileIsCommit: boolean;
   declare _commitViewEl: HTMLElement | null;
-  declare diff: AppContext['diff'];
-  declare files: AppContext['files'];
-  declare loadFile: AppContext['loadFile'];
-  declare isStacked: AppContext['isStacked'];
-  declare revealLineInStacked: AppContext['revealLineInStacked'];
   declare resetFileView: AppContext['resetFileView'];
   declare renderFileList: () => void;
   declare renderCommitMessagePanel: AppContext['renderCommitMessagePanel'];
   declare buildReviewNoteNode: (note: ReviewNote) => HTMLElement;
-  declare overallReviewComment: AppContext['overallReviewComment'];
+  declare renderCommentsPanel: AppContext['renderCommentsPanel'];
+  declare openOverallComposer: AppContext['openOverallComposer'];
   declare commitMessageDrafts: AppContext['commitMessageDrafts'];
   declare discussionManager: AppContext['discussionManager'];
   declare buildDiscussionNode: (discussion: Discussion) => HTMLElement;
@@ -32,72 +30,18 @@ export class CommitMethods {
   declare agentAttached: boolean;
   declare commitMessageOpen: boolean;
 
-  showCommitSummaryDialog() {
-    const modKey = MOD_KEY_LABEL;
-    const footerContent = [
-      el('button', { className: 'btn-secondary cancel-btn', text: 'Cancel' }),
-      el('button', { className: 'btn-primary save-btn', text: 'Add Summary Comment' }),
-    ];
-
-    const { modal, body, close } = openModal({
-      title: 'Add Review Summary',
-      titleId: 'commit-summary-dialog',
-      footerContent,
-      onKeydown: (e) => {
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-          e.preventDefault();
-          save();
-        }
-      },
-    });
-
-    modal.style.maxWidth = '600px';
-    body.style.padding = '20px';
-
-    const explainer = el('div', {
-      className: 'commit-summary-help',
-      text: 'Use this for high-level feedback that is not tied to a specific file or line.',
-    });
-    const ta = el('textarea', {
-      className: 'comment-textarea',
-      attrs: {
-        placeholder: `Add summary comment… (${modKey}+Enter to save)`,
-        autofocus: true,
-      },
-    });
-    body.append(explainer, ta);
-
-    const autoResize = () => {
-      ta.style.height = 'auto';
-      ta.style.height = `${ta.scrollHeight}px`;
-    };
-    ta.addEventListener('input', autoResize);
-    ta.value = this.overallReviewComment;
-
-    const save = () => {
-      const bodyText = ta.value.trim();
-      this.overallReviewComment = bodyText;
-      this.renderFileList();
-      if (this.currentFileIsCommit) {
-        this.loadCommitView();
-      }
-      close();
-    };
-
-    modal.querySelector<HTMLButtonElement>('.cancel-btn')!.onclick = close;
-    modal.querySelector<HTMLButtonElement>('.save-btn')!.onclick = save;
-    setTimeout(() => {
-      ta.focus();
-      autoResize();
-    }, 0);
-  }
-
   buildCommitMessageCard(msgText: string) {
     const commitIdx = this.commentManager.currentCommitIdx;
     const currentDraft = this.commitMessageDrafts.get(commitIdx);
-    const discussions = this.discussionManager.getForFile('(commit)');
-    const comments = this.commentManager.getCommentsForFileIndexed('(commit)');
-    const notes = this.reviewNoteManager.getNotesForFile('(commit)');
+    const discussions = this.discussionManager
+      .getForFile('(commit)')
+      .filter((entry) => !isOverallComment(entry));
+    const comments = this.commentManager
+      .getCommentsForFileIndexed('(commit)')
+      .filter(({ comment }) => !isOverallComment(comment));
+    const notes = this.reviewNoteManager
+      .getNotesForFile('(commit)')
+      .filter((entry) => !isOverallComment(entry));
     const card = el('div', { className: 'commit-message-card' });
     card.appendChild(
       el('div', { className: 'commit-message-card-header' }, [
@@ -149,7 +93,8 @@ export class CommitMethods {
       const thread = comments.filter(({ comment }) => underLine(comment));
       const lineDiscussions = discussions.filter(underLine);
       const lineNotes = notes.filter(underLine);
-      const draft = currentDraft && underLine(currentDraft) ? currentDraft : null;
+      const draft =
+        currentDraft && currentDraft.line !== 1 && underLine(currentDraft) ? currentDraft : null;
       if (thread.length > 0 || lineDiscussions.length > 0 || lineNotes.length > 0 || draft) {
         const threadEl = el('div', { className: 'commit-message-thread' });
         thread
@@ -172,6 +117,10 @@ export class CommitMethods {
   }
 
   openCommitLineDraft(lineNum: number) {
+    if (lineNum === 1) {
+      this.openOverallComposer();
+      return;
+    }
     const commitIdx = this.commentManager.currentCommitIdx;
     const draft = this.commitMessageDrafts.get(commitIdx);
     if (!draft || draft.line !== lineNum || draft.editComment || draft.discussion) {
@@ -179,26 +128,43 @@ export class CommitMethods {
     } else {
       draft.focus = true;
     }
-    this.renderCommitMessagePanel();
+    this.refreshCommitDraft();
   }
 
   openCommitDiscussionDraft(discussion: Discussion) {
-    this.commitMessageOpen = true;
     this.commitMessageDrafts.set(this.commentManager.currentCommitIdx, {
       line: discussion.line,
       body: '',
       discussion,
       focus: true,
     });
-    this.renderCommitMessagePanel();
+    if (isOverallComment(discussion)) {
+      this.openOverallComposer();
+    } else {
+      this.commitMessageOpen = true;
+      this.refreshCommitDraft();
+    }
   }
 
-  private buildCommitLineDraft(draft: CommitMessageDraft) {
+  refreshCommitDraft() {
+    this.renderCommitMessagePanel();
+    this.renderCommentsPanel();
+  }
+
+  buildCommitLineDraft(draft: CommitMessageDraft) {
+    const cached = draftForms.get(draft);
+    if (cached) {
+      if (draft.focus) {
+        draft.focus = false;
+        queueMicrotask(() => cached.querySelector('textarea')?.focus());
+      }
+      return cached;
+    }
     const commitIdx = this.commentManager.currentCommitIdx;
     const reset = () => {
       if (this.commitMessageDrafts.get(commitIdx) === draft) {
         this.commitMessageDrafts.delete(commitIdx);
-        this.renderCommitMessagePanel();
+        this.refreshCommitDraft();
       }
     };
     const alternatives: CommentFormAction[] = draft.editComment
@@ -235,7 +201,8 @@ export class CommitMethods {
                     err instanceof Error ? err.message : 'Failed to request a summary. Try again.';
                 } finally {
                   delete draft.summarizing;
-                  this.renderCommitMessagePanel();
+                  draftForms.delete(draft);
+                  this.refreshCommitDraft();
                 }
               },
             },
@@ -300,6 +267,7 @@ export class CommitMethods {
       draft.focus = false;
       queueMicrotask(() => form.textarea.isConnected && form.textarea.focus());
     }
+    draftForms.set(draft, form.root);
     return form.root;
   }
 
@@ -322,7 +290,7 @@ export class CommitMethods {
         editComment: comment,
         focus: true,
       });
-      this.renderCommitMessagePanel();
+      this.refreshCommitDraft();
     };
     del.onclick = () => this.commentManager.removeComment(index);
     box.append(meta, body, el('div', { className: 'stacked-comment-actions-row' }, [edit, del]));
