@@ -259,7 +259,7 @@ export class ReviewNoteMethods {
     return details;
   }
 
-  buildReviewNoteNode(note: ReviewNote) {
+  buildReviewNoteNode(note: ReviewNote, view: 'inline' | 'comments' = 'inline') {
     const disposition = note.disposition ?? 'open';
     const box = el('div', {
       className: `review-note review-note-${note.side} review-note-${disposition}`,
@@ -268,12 +268,28 @@ export class ReviewNoteMethods {
       box.addEventListener(eventName, (event) => event.stopPropagation());
     }
     const meta = el('div', { className: 'review-note-meta' });
-    const pieces = [
-      note.author,
-      note.date,
-      note.read_only ? undefined : `${note.side} line ${commentLineLabel(note)}`,
-    ].filter(Boolean);
-    meta.textContent = pieces.join(' - ');
+    if (view === 'comments') {
+      if (note.origin !== 'host') {
+        meta.appendChild(el('span', { className: 'agent-note-badge', text: 'Agent' }));
+      }
+      if (note.author) {
+        meta.appendChild(el('strong', { text: note.author }));
+      }
+      if (note.date) {
+        const date = new Date(note.date);
+        const label = Number.isNaN(date.getTime())
+          ? note.date
+          : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+        meta.appendChild(el('span', { text: label, attrs: { title: note.date } }));
+      }
+    } else {
+      const pieces = [
+        note.author,
+        note.date,
+        note.read_only ? undefined : `${note.side} line ${commentLineLabel(note)}`,
+      ].filter(Boolean);
+      meta.textContent = pieces.join(' - ');
+    }
     if (note.source_url) {
       const link = el('a', {
         className: 'review-note-source',

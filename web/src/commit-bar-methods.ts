@@ -128,6 +128,7 @@ export class CommitBarMethods {
         this.commitMessageOpen &&
         !document.querySelector('.submit-modal-overlay')
       ) {
+        event.preventDefault();
         this.toggleCommitMessage();
         document.getElementById('commit-bar-title')?.focus();
       }

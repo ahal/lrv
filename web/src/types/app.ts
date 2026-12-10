@@ -226,6 +226,13 @@ export interface AppContext {
   commitLoadGeneration: number;
   isStacked: boolean;
 
+  commentsPanelOpen: boolean;
+  readonly commentsOverlayOpen: boolean;
+  setupCommentsPanel(): void;
+  layoutCommentsPanel(): void;
+  toggleCommentsPanel(): void;
+  renderCommentsPanel(): void;
+  openDiffFile(index: number, focus?: { side: Side; line: number }): Promise<void>;
   updateUI(): void;
   showStackedView(): void;
   hideStackedView(): void;

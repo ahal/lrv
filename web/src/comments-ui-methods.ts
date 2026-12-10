@@ -16,6 +16,7 @@ type EditorSelection = NonNullable<ReturnType<editor.IStandaloneCodeEditor['getS
 
 export class CommentsUIMethods {
   declare reviewNoteManager: AppContext['reviewNoteManager'];
+  declare renderCommentsPanel: AppContext['renderCommentsPanel'];
   declare editor: AppContext['editor'];
   declare files: AppContext['files'];
   declare currentFileIndex: number;
@@ -261,5 +262,6 @@ export class CommentsUIMethods {
       countEl.textContent = count.toString();
     }
     this.renderFileList();
+    this.renderCommentsPanel();
   }
 }

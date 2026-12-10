@@ -21,6 +21,11 @@ export type ReviewComment = {
   in_reply_to?: ReplyTarget;
 };
 
+/** Only a scalar line 1 denotes overall feedback; ranges remain line comments. */
+export function isOverallComment(entry: Pick<ReviewComment, 'file' | 'line'>): boolean {
+  return entry.file === '(commit)' && entry.line === 1;
+}
+
 /** A reply with no body only asks the agent to address the note, so it is never published. */
 export function isAcceptRequest(comment: ReviewComment): boolean {
   return comment.in_reply_to !== undefined && !comment.body.trim();

@@ -342,7 +342,7 @@ export class CommitMethods {
       stackedContainer.style.display = 'none';
     }
     if (!this._commitViewEl) {
-      const host = document.querySelector('.content');
+      const host = document.getElementById('diff-pane');
       if (!host) {
         return;
       }

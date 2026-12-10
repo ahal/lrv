@@ -13,9 +13,9 @@ export class FileListMethods {
   declare currentFileIndex: number;
   declare collapsedDirs: AppContext['collapsedDirs'];
   declare fileListFilter: AppContext['fileListFilter'];
-  declare isStacked: AppContext['isStacked'];
-  declare scrollToFileInStacked: AppContext['scrollToFileInStacked'];
-  declare loadFile: AppContext['loadFile'];
+  declare commentsOverlayOpen: AppContext['commentsOverlayOpen'];
+  declare toggleCommentsPanel: AppContext['toggleCommentsPanel'];
+  declare openDiffFile: AppContext['openDiffFile'];
   declare currentFileIsCommit: AppContext['currentFileIsCommit'];
   declare loadCommitView: AppContext['loadCommitView'];
 
@@ -236,6 +236,22 @@ export class FileListMethods {
     const treeHost = document.createElement('file-tree-container');
     treeHost.className = 'lrv-file-tree';
     list.appendChild(treeHost);
+    treeHost.addEventListener('click', (event) => {
+      if (
+        this.commentsOverlayOpen &&
+        event
+          .composedPath()
+          .some(
+            (node) =>
+              node instanceof HTMLElement &&
+              node.matches('[data-item-type="file"][aria-selected="true"]') &&
+              node.dataset.itemPath === this.currentPath(),
+          )
+      ) {
+        // Clicking the active file does not change the tree selection.
+        this.toggleCommentsPanel();
+      }
+    });
 
     const pathToIndex = new Map(this.files.map((file, index) => [file.path, index]));
     const tree = new FileTree({
@@ -281,11 +297,7 @@ export class FileListMethods {
         if (index === undefined || this.selectingFileTreePath) {
           return;
         }
-        if (this.isStacked) {
-          void this.scrollToFileInStacked(index);
-        } else {
-          void this.loadFile(index);
-        }
+        void this.openDiffFile(index);
       },
       unsafeCSS: this.fileTreeCss(),
     });

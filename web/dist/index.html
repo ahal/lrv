@@ -421,14 +421,47 @@
           <div id="commit-bar-context"></div>
           <div class="commit-bar-actions">
             <span id="commit-bar-hash"></span>
-            <span class="comment-badge">Comments (<span id="comment-count">0</span>)</span>
             <button id="request-review" hidden>Request Review</button>
             <span id="commit-revision" hidden></span>
+            <button
+              id="comments-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="comments-panel"
+              aria-label="Comments drawer"
+              aria-describedby="comment-count"
+              title="Toggle comments drawer (c)"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H7l-4 2.5V12a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3 2Z"
+                />
+              </svg>
+              <span id="comment-count">0</span>
+              <svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true">
+                <path d="m7 4-4 4 4 4" />
+              </svg>
+            </button>
             <button id="publish-commit" hidden>Publish</button>
           </div>
         </div>
-        <div id="editor-container"></div>
-        <div id="stacked-container" style="display: none"></div>
+        <div class="review-content">
+          <div id="diff-pane">
+            <div id="editor-container"></div>
+            <div id="stacked-container" style="display: none"></div>
+          </div>
+          <aside id="comments-panel" aria-label="Comments" tabindex="-1" hidden>
+            <div
+              id="comments-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize comments drawer"
+              title="Drag to resize, double-click to reset"
+              tabindex="0"
+            ></div>
+            <div id="comments-panel-list"></div>
+          </aside>
+        </div>
       </div>
     </div>
 

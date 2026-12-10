@@ -217,7 +217,9 @@ test.describe('Review Workflow E2E', () => {
   });
 
   for (const mode of ['file by file', 'stacked'] as const) {
-    test(`switching files restores scroll position in ${mode} view`, async ({ page }) => {
+    test(`switching files or Comments restores scroll position in ${mode} view`, async ({
+      page,
+    }) => {
       await stopServer();
       for (const file of ['file2.txt', 'file3.txt']) {
         const lines = Array.from({ length: 250 }, (_, index) => `${file} line ${index + 1}`);
@@ -265,6 +267,26 @@ test.describe('Review Workflow E2E', () => {
       await fileTreeRow(page, 'file2.txt').click();
       await expect.poll(getScrollTop).toBe(1000);
 
+      const toggle = page.locator('#comments-toggle');
+      const comments = page.locator('#comments-panel');
+      const diff = page.locator('#diff-pane');
+      const originalBounds = await diff.boundingBox();
+      await toggle.press('Enter');
+      await expect(comments).toBeFocused();
+      await expect(comments).toBeVisible();
+      expect(await diff.boundingBox()).toEqual(originalBounds);
+      await page.keyboard.press('ControlOrMeta+ArrowDown');
+      await page.keyboard.press('c');
+      await expect(comments).toBeHidden();
+      await expect(diff).toBeVisible();
+      await expect(fileTreeRow(page, 'file2.txt')).toHaveAttribute('aria-selected', 'true');
+      await expect.poll(getScrollTop).toBe(1000);
+
+      await toggle.click();
+      await fileTreeRow(page, 'file2.txt').click();
+      await expect(comments).toBeHidden();
+      await expect.poll(getScrollTop).toBe(1000);
+
       if (stacked) {
         const navigations = await page.evaluate(async () => {
           const app = window.__APP!;
@@ -287,8 +309,77 @@ test.describe('Review Workflow E2E', () => {
         });
         expect(navigations).toEqual(['file3.txt']);
       }
+
+      await toggle.click();
+      await fileTreeRow(page, 'file2.txt').click();
+      await expect(comments).toBeHidden();
+      await page.evaluate(() => {
+        window.__APP!.commentManager.addComment({
+          file: 'file3.txt',
+          line: 150,
+          side: 'new',
+          body: 'Feedback deep in the file',
+        });
+      });
+      await toggle.click();
+      await comments.getByRole('button', { name: 'file3.txt:150' }).click();
+      await expect(comments).toBeHidden();
+      await expect(fileTreeRow(page, 'file3.txt')).toHaveAttribute('aria-selected', 'true');
+      await expect(diff.getByText('file3.txt line 150', { exact: true })).toBeInViewport();
+
+      if (!stacked) {
+        await page.evaluate(() => window.__APP!.editor!.getModifiedEditor().focus());
+        await page.keyboard.press('c');
+        await expect(comments).toBeVisible();
+      }
     });
   }
+
+  test('comments drawer docks by available diff width and remembers a resized width', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await openApp(page);
+    const drawer = page.locator('#comments-panel');
+    const toggle = page.locator('#comments-toggle');
+    const diff = page.locator('#diff-pane');
+    const handle = page.getByRole('separator', { name: 'Resize comments drawer' });
+    await toggle.click();
+    await expect(drawer).toHaveCSS('width', '480px');
+    await expect(diff).toHaveCSS('width', '1160px');
+    const bounds = (await handle.boundingBox())!;
+    const x = bounds.x + bounds.width / 2;
+    await page.mouse.move(x, bounds.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(x - 60, bounds.y + 40);
+    await expect(diff).toHaveCSS('width', '1100px');
+    await page.mouse.move(x - 80, bounds.y + 40);
+    await page.mouse.up();
+    await expect(drawer).toHaveCSS('width', '560px');
+    await expect(diff).toHaveCSS('width', '1100px');
+    await page.locator('#sidebar-collapse-btn').click();
+    await expect(diff).toHaveCSS('width', '1328px');
+    await page.locator('#sidebar-collapse-btn').click();
+    await expect(diff).toHaveCSS('width', '1100px');
+    await page.locator('#toggle-view').click();
+    await expect(diff).toHaveCSS('width', '1080px');
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeVisible();
+    await page.setViewportSize({ width: 1500, height: 900 });
+    await expect(diff).toHaveCSS('width', '700px');
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await expect(diff).toHaveCSS('width', '1220px');
+    await page.reload();
+    await toggle.click();
+    await expect(drawer).toHaveCSS('width', '560px');
+    await handle.press('ArrowRight');
+    await expect(drawer).toHaveCSS('width', '540px');
+    await handle.dblclick();
+    await expect(drawer).toHaveCSS('width', '400px');
+    await drawer.getByRole('button', { name: 'Close comments' }).click();
+    await expect(drawer).toBeHidden();
+  });
 
   test('should display diff content in both panels', async ({ page }) => {
     await openApp(page);
@@ -1619,7 +1710,8 @@ test.describe('Review Workflow E2E', () => {
       expect(box.height).toBe(30);
       expect(box.top).toBe(boxes[0]!.top);
       if (index > 0) {
-        expect(box.left - boxes[index - 1]!.right).toBeCloseTo(4, 1);
+        // The two halves of Agent share a border; other controls have a gap.
+        expect(box.left - boxes[index - 1]!.right).toBeCloseTo(index === 6 ? 0 : 4, 1);
       }
     }
   });

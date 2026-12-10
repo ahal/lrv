@@ -151,14 +151,10 @@ export class StackedViewMethods {
     this.resetFileView();
     this.isStacked = true;
     const editor = document.getElementById('editor-container');
-    const stacked = document.getElementById('stacked-container');
     if (editor) {
       editor.style.display = 'none';
     }
-    if (stacked) {
-      stacked.style.display = '';
-      this.renderStackedView();
-    }
+    void this.renderStackedView();
     this.updateStackedToggleLabel();
     this.persistStackedPref(true);
   }
@@ -168,7 +164,7 @@ export class StackedViewMethods {
     this.clearStackedView();
     const editor = document.getElementById('editor-container');
     const stacked = document.getElementById('stacked-container');
-    if (editor) {
+    if (editor && !this.currentFileIsCommit) {
       editor.style.display = '';
     }
     if (stacked) {
@@ -380,9 +376,9 @@ export class StackedViewMethods {
     const generation = this.commitLoadGeneration;
 
     if (!this.files.length) {
-      container.appendChild(el('div', { className: 'stacked-empty', text: 'No files changed.' }));
       return;
     }
+    container.style.display = '';
 
     const { CodeView, parsePatchFiles, parseDiffFromFile, getOrCreateWorkerPoolSingleton } =
       await loadDiffsRuntime();
