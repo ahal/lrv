@@ -22,7 +22,7 @@ export class ConnectAgentMethods {
       $<HTMLElement>('#connect-agent-popover')!.hidden = true;
       $<HTMLButtonElement>('#connect-agent-options')!.setAttribute('aria-expanded', 'false');
     }
-    this.updateCommitBarVisibility();
+    this.updateRequestReviewButton();
   }
 
   setupConnectAgent(this: AppContext): void {

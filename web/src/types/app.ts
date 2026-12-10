@@ -149,7 +149,7 @@ export interface AppContext {
   agentState: AgentState;
   setAgentState(state: AgentState): void;
   setupConnectAgent(): void;
-  updateCommitBarVisibility(): void;
+  updateRequestReviewButton(): void;
   commentManager: {
     comments: ReviewComment[];
     currentCommitIdx: number | null;

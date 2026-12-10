@@ -619,7 +619,8 @@ test.describe('Review Workflow E2E', () => {
     await submit.click();
     await expect(page.locator('#submit-menu')).toHaveCount(0);
     await expect(page.locator('#publish-commit')).toBeHidden();
-    await expect(page.locator('#commit-bar')).toBeHidden();
+    await expect(page.locator('#commit-bar')).toBeVisible();
+    await expect(page.locator('#commit-bar-title')).toHaveText('(no commit)');
     await expect(page.locator('.submit-review-modal')).toBeVisible();
   });
 

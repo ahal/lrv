@@ -95,11 +95,6 @@ export class CommitBarMethods {
     );
   }
 
-  /** Attached, or launched by lrv and still starting. */
-  private agentActive() {
-    return this.agentAttached || this.agentState.launch === 'running';
-  }
-
   /** The current commit's identity; while a commit loads, this.diff still holds the previous one. */
   private currentCommitInfo() {
     const seriesCommit = this.seriesInfo?.is_series
@@ -109,18 +104,7 @@ export class CommitBarMethods {
     return {
       hash: commit?.commit_hash ?? '',
       message: commit?.commit_message ?? '',
-      id: this.revisionIdFor(this.currentCommitIdx),
     };
-  }
-
-  /** Agent state only affects visibility, so it needn't rebuild the bar's contents. */
-  updateCommitBarVisibility() {
-    const bar = document.getElementById('commit-bar');
-    if (bar) {
-      const { hash, message, id } = this.currentCommitInfo();
-      bar.hidden = !hash && !message && !id && !this.agentActive();
-    }
-    this.updateRequestReviewButton();
   }
 
   setupCommitMessagePanel() {
@@ -180,8 +164,7 @@ export class CommitBarMethods {
     if (!bar || !context) {
       return;
     }
-    const { hash, message, id } = this.currentCommitInfo();
-    bar.hidden = !hash && !message && !id && !this.agentActive();
+    const { hash, message } = this.currentCommitInfo();
     context.replaceChildren();
     if (this.seriesInfo?.is_series) {
       const nav = el('div', { className: 'commit-bar-nav' });
@@ -228,7 +211,7 @@ export class CommitBarMethods {
       };
     }
     // Match the commit strip's placeholder for a commit without a message.
-    appendLinkifiedText(title, message.split('\n')[0] || (hash ? '(no message)' : ''));
+    appendLinkifiedText(title, message.split('\n')[0] || (hash ? '(no message)' : '(no commit)'));
     context.appendChild(title);
     const hashEl = document.getElementById('commit-bar-hash');
     if (hashEl) {

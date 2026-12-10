@@ -166,7 +166,7 @@ export class MonacoApp {
   declare setAgentState: (state: AgentState) => void;
   declare setupConnectAgent: () => void;
   declare setupRequestReview: () => void;
-  declare updateCommitBarVisibility: () => void;
+  declare updateRequestReviewButton: () => void;
 
   constructor() {
     this.commentManager = new CommentManager();
