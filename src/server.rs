@@ -1997,13 +1997,17 @@ async fn get_phabricator(
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let publisher = state.publish.as_ref().ok_or(StatusCode::NOT_FOUND)?;
     let validation = publisher.validate().await;
-    Ok(Json(
-        serde_json::json!({ "user": validation.user, "error": validation.error, "revisions": publisher.statuses().await }),
-    ))
+    Ok(Json(serde_json::json!({
+        "user": validation.user,
+        "error": validation.error,
+        "revisions": publisher.statuses().await,
+        "testing_tag_options": validation.testing_tag_options(),
+    })))
 }
 
 #[derive(serde::Deserialize)]
 struct PublishRequest {
+    testing_tag: Option<String>,
     revision: String,
     comments: Vec<Comment>,
     overall_comment: Option<String>,
@@ -2027,6 +2031,7 @@ async fn publish_phabricator(
             &payload.comments,
             payload.overall_comment.as_deref(),
             payload.action,
+            payload.testing_tag.as_deref(),
         )
         .await
     {

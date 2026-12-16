@@ -273,6 +273,89 @@ test.describe('Series mode E2E', () => {
     );
   });
 
+  test('testing tags are per revision and exceptions require an explanation', async ({ page }) => {
+    const ids = ['D122', 'D123'];
+    await page.route('**/api/context', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: {
+          ...(await response.json()),
+          phabricator_available: true,
+          phabricator_revisions: ids,
+        },
+      });
+    });
+    await page.route('**/api/phabricator', (route) =>
+      route.fulfill({
+        json: {
+          user: 'reviewer',
+          testing_tag_options: [
+            { name: 'testing-approved', requires_comment: false },
+            { name: 'testing-exception-other', requires_comment: true },
+            { name: 'testing-exception-elsewhere', requires_comment: true },
+          ],
+          revisions: ids.map((id, index) => ({
+            id,
+            title: id,
+            url: 'https://phabricator.services.mozilla.com/' + id,
+            commit_idxs: [index],
+            publishable: true,
+            published: false,
+            my_review: 'none',
+            testing_tags: index ? [] : ['testing-approved'],
+          })),
+        },
+      }),
+    );
+    let published: unknown;
+    await page.route('**/api/phabricator/publish', async (route) => {
+      published = route.request().postDataJSON();
+      await route.fulfill({ json: { url: 'https://phabricator.services.mozilla.com/D122' } });
+    });
+    await openApp(page);
+    const open = page.locator('#publish-commit');
+    const dialog = page.locator('.publish-dialog');
+    const tag = dialog.getByRole('combobox', { name: 'Testing tag' });
+    const comment = dialog.getByRole('textbox');
+    const publish = dialog.locator('.publish-revision');
+    await open.click();
+    await expect(tag).toHaveValue('testing-approved');
+    const tagBox = (await tag.boundingBox())!;
+    const commentBox = (await comment.boundingBox())!;
+    const verdictBox = (await dialog.getByRole('group', { name: 'Verdict' }).boundingBox())!;
+    expect(tagBox.y + tagBox.height).toBeLessThanOrEqual(commentBox.y);
+    expect(tagBox.y).toBeCloseTo(verdictBox.y, 0);
+    expect(tagBox.x + tagBox.width).toBeCloseTo(commentBox.x + commentBox.width, 0);
+    await expect(publish).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Accept', exact: true }).click();
+    await expect(publish).toBeEnabled();
+    for (const exception of ['testing-exception-other', 'testing-exception-elsewhere']) {
+      await tag.selectOption(exception);
+      await comment.fill('  ');
+      await expect(publish).toBeDisabled();
+    }
+    await page.keyboard.press('Escape');
+    await page.locator('.series-commit').nth(1).click();
+    await open.click();
+    await expect(tag).toHaveValue('');
+    await tag.selectOption('testing-approved');
+    await expect(publish).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await page.locator('.series-commit').first().click();
+    await open.click();
+    await expect(tag).toHaveValue('testing-exception-elsewhere');
+    await comment.fill('Tests are in D123');
+    await publish.click();
+    await expect(dialog).toHaveCount(0);
+    expect(published).toMatchObject({
+      revision: 'D122',
+      action: 'accept',
+      testing_tag: 'testing-exception-elsewhere',
+      overall_comment: 'Tests are in D123',
+    });
+  });
+
   test('Publish follows the selected commit and Finish excludes its published comments', async ({
     page,
   }) => {
@@ -360,6 +443,7 @@ test.describe('Series mode E2E', () => {
     await page.locator('#publish-commit').click();
     const dialog = page.locator('.publish-dialog');
     await expect(dialog.getByRole('tab')).toHaveCount(0);
+    await expect(dialog.getByRole('combobox', { name: 'Testing tag' })).toHaveCount(0);
     await expect(dialog).toContainText('Publish this comment');
     await dialog.locator('.publish-revision').click();
     await expect(dialog).toHaveCount(0);

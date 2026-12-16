@@ -44,6 +44,62 @@ struct RevisionData {
 struct RevisionAttachments {
     #[serde(default)]
     reviewers: ReviewersAttachment,
+    projects: Option<ProjectsAttachment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectsAttachment {
+    #[serde(rename = "projectPHIDs")]
+    phids: Vec<String>,
+}
+
+const MOZILLA_PHABRICATOR: &str = "https://phabricator.services.mozilla.com";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct TestingTag {
+    name: &'static str,
+    #[serde(skip)]
+    phid: &'static str,
+    requires_comment: bool,
+}
+
+// Mozilla project PHIDs. The short policy names are aliases for longer project slugs.
+const TESTING_TAGS: [TestingTag; 5] = [
+    TestingTag {
+        name: "testing-approved",
+        phid: "PHID-PROJ-h7y4cs7m2o67iczw62pp",
+        requires_comment: false,
+    },
+    TestingTag {
+        name: "testing-exception-unchanged",
+        phid: "PHID-PROJ-cspmf33ku3kjaqtuvs7g",
+        requires_comment: false,
+    },
+    TestingTag {
+        name: "testing-exception-ui",
+        phid: "PHID-PROJ-zjipshabawolpkllehvg",
+        requires_comment: false,
+    },
+    TestingTag {
+        name: "testing-exception-elsewhere",
+        phid: "PHID-PROJ-e4fcjngxcws3egiecv3r",
+        requires_comment: true,
+    },
+    TestingTag {
+        name: "testing-exception-other",
+        phid: "PHID-PROJ-iciyosoekrczpf2a4emw",
+        requires_comment: true,
+    },
+];
+
+impl ProjectsAttachment {
+    fn testing_tags(&self) -> Vec<&'static str> {
+        TESTING_TAGS
+            .iter()
+            .filter(|tag| self.phids.iter().any(|id| id == tag.phid))
+            .map(|tag| tag.name)
+            .collect()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -551,6 +607,7 @@ pub struct ActiveDiff {
     pub via_group: bool,
     /// Number of pending reviewer entries, including project reviewers.
     pub reviewers_pending: usize,
+    pub testing_tags: Option<Vec<&'static str>>,
     pub diff_id: u64,
     /// The Git blobs of the files the diff changes.
     pub blobs: DiffBlobs,
@@ -586,6 +643,32 @@ pub struct RevisionPublish {
     pub inlines: Vec<InlineDraft>,
     pub comment: Option<String>,
     pub action: ReviewAction,
+    add_project: Option<&'static str>,
+    remove_projects: Vec<&'static str>,
+}
+
+impl RevisionPublish {
+    fn set_testing_tag(
+        &mut self,
+        name: &str,
+        current: &[&str],
+        overall: Option<&str>,
+    ) -> Result<&'static str> {
+        let selected = TESTING_TAGS
+            .iter()
+            .find(|tag| tag.name == name)
+            .context("Unknown testing tag")?;
+        if selected.requires_comment && overall.is_none_or(|text| text.trim().is_empty()) {
+            anyhow::bail!("{name} requires an explanation in the overall comment");
+        }
+        self.add_project = (!current.contains(&name)).then_some(selected.phid);
+        self.remove_projects = TESTING_TAGS
+            .iter()
+            .filter(|tag| tag.name != name && current.contains(&tag.name))
+            .map(|tag| tag.phid)
+            .collect();
+        Ok(selected.name)
+    }
 }
 
 /// Build the inlines and general comment for one revision.
@@ -598,6 +681,8 @@ pub fn build_revision_publish(
         inlines: Vec::new(),
         comment: None,
         action,
+        add_project: None,
+        remove_projects: Vec::new(),
     };
     let mut general = Vec::new();
     for comment in comments {
@@ -771,6 +856,7 @@ struct ReviewState {
     my_review: MyReview,
     via_group: bool,
     reviewers_pending: usize,
+    testing_tags: Option<Vec<&'static str>>,
 }
 
 fn review_state(revision: &RevisionData, viewer: &str, responsible: bool) -> ReviewState {
@@ -796,6 +882,11 @@ fn review_state(revision: &RevisionData, viewer: &str, responsible: bool) -> Rev
         my_review,
         via_group,
         reviewers_pending,
+        testing_tags: revision
+            .attachments
+            .projects
+            .as_ref()
+            .map(ProjectsAttachment::testing_tags),
     }
 }
 
@@ -807,6 +898,7 @@ impl ReviewState {
         revision.my_review = self.my_review;
         revision.via_group = self.via_group;
         revision.reviewers_pending = self.reviewers_pending;
+        revision.testing_tags.clone_from(&self.testing_tags);
     }
 
     fn from_status(revision: &RevisionStatusInfo) -> Self {
@@ -817,6 +909,7 @@ impl ReviewState {
             my_review: revision.my_review,
             via_group: revision.via_group,
             reviewers_pending: revision.reviewers_pending,
+            testing_tags: revision.testing_tags.clone(),
         }
     }
 }
@@ -865,6 +958,9 @@ impl PhabricatorClient {
             .collect();
         let mut params = ids_params.clone();
         params.push(("attachments[reviewers]".into(), "1".into()));
+        if self.base_url == MOZILLA_PHABRICATOR {
+            params.push(("attachments[projects]".into(), "1".into()));
+        }
         let mut responsible_params = ids_params;
         responsible_params.push(("constraints[responsiblePHIDs][0]".into(), viewer.into()));
         let (revisions, responsible) = tokio::try_join!(
@@ -977,13 +1073,14 @@ impl PhabricatorClient {
             my_review: state.my_review,
             via_group: state.via_group,
             reviewers_pending: state.reviewers_pending,
+            testing_tags: state.testing_tags,
             diff_id,
             blobs: remote_blobs(diff),
         })
     }
 
     /// Publish a revision's review in one `differential.revision.edit`: its inline comments,
-    /// general comment and verdict. Phabricator validates every transaction before applying any,
+    /// general comment, verdict and testing tag changes. Phabricator validates every transaction before applying any,
     /// so a failed publish leaves nothing behind and can simply be retried.
     pub async fn publish_revision(
         &self,
@@ -991,6 +1088,16 @@ impl PhabricatorClient {
         diff_id: u64,
         publish: &RevisionPublish,
     ) -> Result<()> {
+        let params = Self::edit_params(revision, diff_id, publish);
+        let _: serde_json::Value = self.conduit("differential.revision.edit", params).await?;
+        Ok(())
+    }
+
+    fn edit_params(
+        revision: u32,
+        diff_id: u64,
+        publish: &RevisionPublish,
+    ) -> Vec<(String, String)> {
         let mut params = vec![("objectIdentifier".to_string(), format!("D{revision}"))];
         let mut count = 0;
         let mut push = |kind: &str, values: Vec<(&str, String)>| {
@@ -1032,8 +1139,21 @@ impl PhabricatorClient {
             ReviewAction::Accept => push("accept", vec![("", "true".to_string())]),
             ReviewAction::RequestChanges => push("reject", vec![("", "true".to_string())]),
         }
-        let _: serde_json::Value = self.conduit("differential.revision.edit", params).await?;
-        Ok(())
+        for (kind, projects) in [
+            ("projects.add", publish.add_project.as_slice()),
+            ("projects.remove", publish.remove_projects.as_slice()),
+        ] {
+            if projects.is_empty() {
+                continue;
+            }
+            let tx = format!("transactions[{count}]");
+            count += 1;
+            params.push((format!("{tx}[type]"), kind.into()));
+            for (i, phid) in projects.iter().enumerate() {
+                params.push((format!("{tx}[value][{i}]"), phid.to_string()));
+            }
+        }
+        params
     }
 }
 
@@ -1087,6 +1207,7 @@ pub struct RevisionStatusInfo {
     pub via_group: bool,
     /// Number of pending reviewer entries, including project reviewers.
     pub reviewers_pending: usize,
+    pub testing_tags: Option<Vec<&'static str>>,
     pub publishable: bool,
     pub reason: Option<String>,
     pub published: bool,
@@ -1104,6 +1225,12 @@ pub struct Validation {
     pub error: Option<String>,
     pub revisions: Vec<RevisionStatusInfo>,
     client: Option<PhabricatorClient>,
+}
+
+impl Validation {
+    pub fn testing_tag_options(&self) -> Option<&'static [TestingTag]> {
+        (self.client.as_ref()?.base_url == MOZILLA_PHABRICATOR).then_some(&TESTING_TAGS)
+    }
 }
 
 /// Ownership is only known after authentication and a successful author lookup.
@@ -1168,6 +1295,7 @@ impl Publisher {
                     my_review: MyReview::None,
                     via_group: false,
                     reviewers_pending: 0,
+                    testing_tags: None,
                     publishable: true,
                     reason: None,
                     published: false,
@@ -1250,6 +1378,7 @@ impl Publisher {
                         my_review: MyReview::None,
                         via_group: false,
                         reviewers_pending: 0,
+                        testing_tags: None,
                         publishable: false,
                         published: false,
                         outdated: false,
@@ -1321,6 +1450,7 @@ impl Publisher {
                             revision.my_review = active.my_review;
                             revision.via_group = active.via_group;
                             revision.reviewers_pending = active.reviewers_pending;
+                            revision.testing_tags = active.testing_tags;
                             revision.diff_id = active.diff_id;
                             revision.publishable = revision.reason.is_none();
                         }
@@ -1375,6 +1505,7 @@ impl Publisher {
         comments: &[Comment],
         overall: Option<&str>,
         action: ReviewAction,
+        testing_tag: Option<&str>,
     ) -> Result<RevisionStatusInfo> {
         let validation = self.validate().await;
         if let Some(error) = &validation.error {
@@ -1396,9 +1527,21 @@ impl Publisher {
             .filter(|c| target.commit_idxs.contains(&c.commit_idx.unwrap_or(0)))
             .cloned()
             .collect();
-        let revision = build_revision_publish(&comments, overall, action);
+        let mut revision = build_revision_publish(&comments, overall, action);
+        let selected = if let Some(name) = testing_tag {
+            let current = target
+                .testing_tags
+                .as_deref()
+                .filter(|_| validation.testing_tag_options().is_some())
+                .context("Testing tags unavailable for this revision")?;
+            Some(revision.set_testing_tag(name, current, overall)?)
+        } else {
+            None
+        };
         if revision.inlines.is_empty()
             && revision.comment.is_none()
+            && revision.add_project.is_none()
+            && revision.remove_projects.is_empty()
             && action == ReviewAction::Comment
         {
             anyhow::bail!("Nothing to publish");
@@ -1438,6 +1581,9 @@ impl Publisher {
             Err(error) => {
                 eprintln!("Failed to refresh {id} after publishing: {error:#}");
                 let mut state = ReviewState::from_status(target);
+                if let Some(name) = selected {
+                    state.testing_tags = Some(vec![name]);
+                }
                 if matches!(action, ReviewAction::Accept | ReviewAction::RequestChanges) {
                     state.my_review = MyReview::Done;
                 }
@@ -1568,6 +1714,7 @@ mod tests {
             my_review: MyReview::None,
             via_group: false,
             reviewers_pending: 0,
+            testing_tags: None,
             publishable: !outdated,
             reason: outdated.then(|| "Diff mismatch".into()),
             published: false,
@@ -1997,6 +2144,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn testing_tags_replace_only_known_projects_in_the_review_edit() {
+        let projects: super::ProjectsAttachment = serde_json::from_value(serde_json::json!({
+            "projectPHIDs": ["PHID-PROJ-unrelated", "PHID-PROJ-h7y4cs7m2o67iczw62pp", "PHID-PROJ-zjipshabawolpkllehvg"]
+        })).unwrap();
+        let current = projects.testing_tags();
+        assert_eq!(current, ["testing-approved", "testing-exception-ui"]);
+        let overall = Some("Tests in D124");
+        let mut publish = build_revision_publish(&[], overall, ReviewAction::Accept);
+        publish
+            .set_testing_tag("testing-exception-elsewhere", &current, overall)
+            .unwrap();
+        let params: HashMap<_, _> = super::PhabricatorClient::edit_params(123, 1, &publish)
+            .into_iter()
+            .collect();
+        assert_eq!(params["transactions[0][value]"], "Tests in D124");
+        assert_eq!(params["transactions[1][type]"], "accept");
+        assert_eq!(params["transactions[2][type]"], "projects.add");
+        assert_eq!(
+            params["transactions[2][value][0]"],
+            "PHID-PROJ-e4fcjngxcws3egiecv3r"
+        );
+        assert_eq!(params["transactions[3][type]"], "projects.remove");
+        assert_eq!(
+            params["transactions[3][value][0]"],
+            "PHID-PROJ-h7y4cs7m2o67iczw62pp"
+        );
+        assert_eq!(
+            params["transactions[3][value][1]"],
+            "PHID-PROJ-zjipshabawolpkllehvg"
+        );
+        assert!(!params.values().any(|v| v == "PHID-PROJ-unrelated"));
+    }
+
+    #[test]
+    fn testing_tags_validate_explanations_and_skip_redundant_edits() {
+        let mut publish = build_revision_publish(&[], None, ReviewAction::Accept);
+        for name in ["testing-exception-elsewhere", "testing-exception-other"] {
+            assert!(publish.set_testing_tag(name, &[], Some("  ")).is_err());
+        }
+        assert!(publish
+            .set_testing_tag("unknown", &[], Some("why"))
+            .is_err());
+        publish
+            .set_testing_tag("testing-approved", &["testing-approved"], None)
+            .unwrap();
+        assert!(publish.add_project.is_none());
+        assert!(publish.remove_projects.is_empty());
+    }
+
     #[tokio::test]
     async fn publishing_filters_commits_retries_and_rejects_duplicates() {
         use super::{PhabricatorClient, Publisher};
@@ -2054,14 +2251,26 @@ mod tests {
             reply,
         ];
         let result = publisher
-            .publish_revision("D123", &comments, Some("overall"), ReviewAction::Accept)
+            .publish_revision(
+                "D123",
+                &comments,
+                Some("overall"),
+                ReviewAction::Accept,
+                None,
+            )
             .await;
         assert!(result.unwrap_err().to_string().contains("retry me"));
         assert!(publisher.published_urls().await.is_empty());
         // Nothing was published, so the review may change before the retry.
         assert_eq!(
             publisher
-                .publish_revision("D123", &comments, Some("changed"), ReviewAction::Accept)
+                .publish_revision(
+                    "D123",
+                    &comments,
+                    Some("changed"),
+                    ReviewAction::Accept,
+                    None
+                )
                 .await
                 .unwrap()
                 .url,
@@ -2069,7 +2278,13 @@ mod tests {
         );
         assert_eq!(
             publisher
-                .publish_revision("D123", &comments, Some("changed"), ReviewAction::Accept)
+                .publish_revision(
+                    "D123",
+                    &comments,
+                    Some("changed"),
+                    ReviewAction::Accept,
+                    None
+                )
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -2180,7 +2395,7 @@ mod tests {
         publisher.validation.set(validation).ok().unwrap();
         publisher.published.lock().await.clear();
         let info = publisher
-            .publish_revision("D123", &[], Some("review"), action)
+            .publish_revision("D123", &[], Some("review"), action, None)
             .await
             .unwrap();
         let status = publisher.statuses().await.remove(0);
@@ -2242,7 +2457,7 @@ mod tests {
         publisher.validation.set(validation).ok().unwrap();
         publisher.published.lock().await.clear();
         let error = publisher
-            .publish_revision("D123", &[], None, ReviewAction::Accept)
+            .publish_revision("D123", &[], None, ReviewAction::Accept, None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("your own revision"));
@@ -2381,6 +2596,7 @@ mod tests {
             my_review: MyReview::None,
             via_group: false,
             reviewers_pending: 0,
+            testing_tags: None,
             diff_id: 9,
             blobs: remote_blobs(&serde_json::json!({"changes": [
                 {"currentPath": "a.rs", "oldPath": "a.rs", "type": "2",

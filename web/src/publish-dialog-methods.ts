@@ -200,6 +200,9 @@ export class PublishDialogMethods {
     const unassigned = accepted.filter(
       (note) => revision.commit_idxs.includes(note.commit_idx ?? 0) && revision.own,
     );
+    const currentTags = revision.testing_tags;
+    const tagOptions = currentTags ? status.testing_tag_options : null;
+    const initialTag = currentTags?.length === 1 ? currentTags[0]! : '';
     let rendering = 0;
     const render = () => {
       const generation = ++rendering;
@@ -214,18 +217,28 @@ export class PublishDialogMethods {
       }
       let state = this.publishStates.get(revisionId);
       if (!state) {
-        state = { action: 'comment', overall: '' };
+        state = { action: 'comment', overall: '', testingTag: initialTag };
         this.publishStates.set(revisionId, state);
       }
       const tabState = state;
       const comments = forRevision(revisionId);
+      const tagChange = () =>
+        tabState.testingTag && tabState.testingTag !== initialTag ? tabState.testingTag : undefined;
+      const hint = el('p', {
+        className: 'submit-publish-note',
+        text: 'Explain this testing exception in the overall comment.',
+      });
       const updateButton = () => {
+        const tag = tagOptions?.find((option) => option.name === tagChange());
+        input.required = !!tag?.requires_comment;
+        hint.hidden = !input.required;
         publishButton.disabled =
           !!status.error ||
           !revision.publishable ||
           revision.published ||
           !!tabState.busy ||
-          (!comments.length && !tabState.overall.trim() && tabState.action === 'comment');
+          (input.required && !tabState.overall.trim()) ||
+          (!tag && !comments.length && !tabState.overall.trim() && tabState.action === 'comment');
         publishButton.textContent = revision.published
           ? 'Published ✓'
           : tabState.busy
@@ -283,7 +296,29 @@ export class PublishDialogMethods {
         };
         actions.appendChild(button);
       }
-      panel.appendChild(actions);
+      const controls = el('div', { className: 'publish-controls' });
+      controls.appendChild(actions);
+      if (tagOptions?.length) {
+        const picker = el('select', {
+          className: 'publish-testing-tag',
+          attrs: { 'aria-label': 'Testing tag' },
+        });
+        const label = currentTags?.length ? 'Keep current testing tags' : 'Testing tag…';
+        if (!initialTag) {
+          picker.add(new Option(label, ''));
+        }
+        for (const tag of tagOptions) {
+          picker.add(new Option(tag.name, tag.name));
+        }
+        picker.value = tabState.testingTag ?? '';
+        picker.disabled = revision.published || !!tabState.busy || !revision.publishable;
+        picker.onchange = () => {
+          tabState.testingTag = picker.value;
+          updateButton();
+        };
+        controls.appendChild(picker);
+      }
+      panel.appendChild(controls);
       if (revision.own) {
         panel.appendChild(
           el('p', {
@@ -305,7 +340,7 @@ export class PublishDialogMethods {
         tabState.overall = input.value;
         updateButton();
       };
-      panel.appendChild(input);
+      panel.append(input, hint);
       if (tabState.error) {
         panel.appendChild(el('div', { className: 'submit-error', text: tabState.error }));
       }
@@ -336,6 +371,7 @@ export class PublishDialogMethods {
               comments,
               overall_comment: tabState.overall,
               action: tabState.action,
+              testing_tag: tagChange(),
             }),
           });
           if (!response.ok) {

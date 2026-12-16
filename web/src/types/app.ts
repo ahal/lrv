@@ -71,15 +71,22 @@ export type PhabRevisionStatus = {
   my_review: 'waiting' | 'done' | 'none';
   via_group: boolean;
   reviewers_pending: number;
+  testing_tags?: string[] | null;
   publishable: boolean;
   reason?: string;
   published: boolean;
 };
 
-export type PhabStatus = { user: string; error?: string; revisions: PhabRevisionStatus[] };
+export type PhabStatus = {
+  user: string;
+  error?: string;
+  revisions: PhabRevisionStatus[];
+  testing_tag_options?: { name: string; requires_comment: boolean }[] | null;
+};
 export type PhabPublishResponse = { url: string; revision?: PhabRevisionStatus };
 
 export type PublishState = {
+  testingTag?: string;
   action: ReviewAction;
   overall: string;
   error?: string;

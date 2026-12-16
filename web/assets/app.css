@@ -2085,13 +2085,23 @@ body {
   display: none;
 }
 
+.publish-controls,
 .publish-verdict {
   display: flex;
   gap: 4px;
-  margin: 12px 0;
   flex-wrap: wrap;
 }
 
+.publish-controls {
+  margin: 12px 0;
+}
+
+.publish-testing-tag {
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+
+.publish-testing-tag,
 .publish-verdict button {
   background: var(--bg-secondary);
   color: var(--text-primary);
