@@ -15,9 +15,11 @@ export class DiscussionMethods {
   declare discardStackedDiscussionDraft: AppContext['discardStackedDiscussionDraft'];
   declare currentWidget: AppContext['currentWidget'];
   declare currentFileIsCommit: AppContext['currentFileIsCommit'];
+  declare currentFileIndex: AppContext['currentFileIndex'];
+  declare commitLoadGeneration: AppContext['commitLoadGeneration'];
   declare files: AppContext['files'];
-  declare loadFile: AppContext['loadFile'];
-  declare revealLineInStacked: AppContext['revealLineInStacked'];
+  declare commentsOverlayOpen: AppContext['commentsOverlayOpen'];
+  declare openDiffFile: AppContext['openDiffFile'];
 
   deleteDiscussion(root: Discussion): Promise<void> {
     return this.discussionManager.delete(root.id, () => {
@@ -29,7 +31,7 @@ export class DiscussionMethods {
     });
   }
 
-  async summarizeDiscussion(root: Discussion): Promise<string> {
+  async summarizeDiscussion(root: Discussion) {
     // Wait from before sending, so a fast reply can't be missed.
     const summary = this.reviewNoteManager.nextSummary(root.id);
     await this.discussionManager.send({
@@ -37,7 +39,7 @@ export class DiscussionMethods {
       body: 'Summarize this thread as a review comment.',
       summarize: true,
     });
-    return (await summary).body;
+    return summary;
   }
 
   buildDiscussionNode(root: Discussion) {
@@ -116,16 +118,22 @@ export class DiscussionMethods {
       text: 'Convert',
     });
     convert.addEventListener('click', async () => {
-      if (this.currentFileIsCommit && root.file !== '(commit)') {
+      if (
+        (box.closest('#comments-panel') || this.currentFileIsCommit) &&
+        root.file !== '(commit)'
+      ) {
         const index = this.files.findIndex((file) => file.path === root.file);
         if (index < 0) {
           return;
         }
-        const line = commentEndLine(root);
-        if (this.isStacked) {
-          await this.revealLineInStacked(index, root.side, line);
-        } else {
-          await this.loadFile(index, { side: root.side, line });
+        const generation = this.commitLoadGeneration;
+        await this.openDiffFile(index, { side: root.side, line: commentEndLine(root) });
+        if (
+          generation !== this.commitLoadGeneration ||
+          this.currentFileIndex !== index ||
+          this.commentsOverlayOpen
+        ) {
+          return;
         }
       }
       if (root.file === '(commit)') {

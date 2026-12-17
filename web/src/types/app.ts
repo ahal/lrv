@@ -1,4 +1,4 @@
-import type { CommentLine, ReviewComment } from '../comments';
+import type { CommentLine, CommentType, ReviewComment } from '../comments';
 import type { Discussion, DiscussionManager } from '../discussions';
 import type { ReviewNote } from '../review-notes';
 import type { editor } from 'monaco-editor';
@@ -6,6 +6,7 @@ import type { editor } from 'monaco-editor';
 export type CommitMessageDraft = {
   line: CommentLine;
   body: string;
+  type?: CommentType | undefined;
   focus?: boolean;
   editComment?: ReviewComment;
   discussion?: Discussion;
@@ -156,7 +157,7 @@ export interface AppContext {
   agentState: AgentState;
   setAgentState(state: AgentState): void;
   setupConnectAgent(): void;
-  updateCommitBarVisibility(): void;
+  updateRequestReviewButton(): void;
   commentManager: {
     comments: ReviewComment[];
     currentCommitIdx: number | null;
@@ -166,7 +167,7 @@ export interface AppContext {
     getCommentsForCommitIndexed(): Array<{ comment: ReviewComment; index: number }>;
     addComment(comment: ReviewComment): void;
     setComments(comments: ReviewComment[]): void;
-    updateComment(index: number, body: string): void;
+    updateComment(index: number, body: string, type: CommentType | undefined): void;
     removeComment(index: number): void;
     findComment(file: string, line: number, side: Side): number;
     onChange(listener: () => void): void;
@@ -233,6 +234,15 @@ export interface AppContext {
   commitLoadGeneration: number;
   isStacked: boolean;
 
+  commentsPanelOpen: boolean;
+  readonly commentsOverlayOpen: boolean;
+  setupCommentsPanel(): void;
+  layoutCommentsPanel(): void;
+  toggleCommentsPanel(): void;
+  renderCommentsPanel(): void;
+  openDiffFile(index: number, focus?: { side: Side; line: number }): Promise<void>;
+  openOverallComposer(): void;
+  buildCommitLineDraft(draft: CommitMessageDraft): HTMLElement;
   updateUI(): void;
   showStackedView(): void;
   hideStackedView(): void;
@@ -283,7 +293,7 @@ export interface AppContext {
   showStackedDiscussionDraft(discussion: Discussion): void;
   discardStackedDiscussionDraft(discussionId: string): void;
   deleteDiscussion(discussion: Discussion): Promise<void>;
-  summarizeDiscussion(discussion: Discussion): Promise<string>;
+  summarizeDiscussion(discussion: Discussion): Promise<ReviewNote>;
   showCommitSummaryDialog(): void;
   initFileHunks(file: DiffFile): void;
   isAddedFile(file: DiffFile): boolean;

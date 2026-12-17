@@ -230,7 +230,6 @@
         <span class="old-missing-banner" id="old-missing-banner" style="display: none"
           >Old content unavailable</span
         >
-        <span class="comment-badge"><span id="comment-count">0</span> comments</span>
         <!-- Lucide help icon, ISC License. Copyright (c) 2026 Lucide Icons and Contributors.
                Permission to use, copy, modify, and/or distribute this software for any
                purpose with or without fee is hereby granted, provided that the above
@@ -269,66 +268,72 @@
             <path d="M7 8h10M7 12h8M7 16h10" />
           </svg>
         </button>
-        <div class="connect-agent-split" id="connect-agent-split" hidden>
-          <button id="connect-agent" title="Connect an agent using the saved options">
-            Connect Agent
-          </button>
-          <button
-            id="connect-agent-options"
-            aria-label="Agent options"
-            title="Choose provider, model and effort"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            aria-controls="connect-agent-popover"
-          >
-            <svg viewBox="0 0 10 6" width="10" height="6" aria-hidden="true">
-              <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" />
-            </svg>
-          </button>
-          <div id="connect-agent-popover" role="dialog" aria-label="Connect Agent" hidden>
-            <form id="connect-agent-form">
-              <label for="agent-provider">Provider</label>
-              <select id="agent-provider">
-                <option value="claude">claude</option>
-                <option value="codex">codex</option>
-              </select>
-              <label for="agent-model">Model</label>
-              <select id="agent-model">
-                <option value="">default</option>
-                <option value="__custom__">Custom…</option>
-              </select>
-              <input
-                id="agent-model-custom"
-                aria-label="Custom model"
-                maxlength="100"
-                pattern="[A-Za-z0-9._:\[\]\-]{0,100}"
-                placeholder="Custom model"
-                hidden
-              />
-              <label for="agent-effort">Effort</label>
-              <select id="agent-effort">
-                <option value="">default</option>
-              </select>
-              <input
-                id="agent-effort-custom"
-                aria-label="Custom effort"
-                maxlength="100"
-                pattern="[A-Za-z0-9._:\[\]\-]{0,100}"
-                placeholder="default"
-                hidden
-              />
-              <p id="agent-launch-error" role="alert"></p>
-              <button id="agent-launch-submit" type="submit">Connect</button>
-            </form>
+        <div class="agent-slot" id="agent-slot" hidden>
+          <div class="connect-agent-split" id="connect-agent-split" hidden>
+            <button
+              id="connect-agent"
+              aria-label="Connect Agent"
+              title="Connect an agent using the saved options"
+            >
+              Agent
+            </button>
+            <button
+              id="connect-agent-options"
+              aria-label="Agent options"
+              title="Choose provider, model and effort"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="connect-agent-popover"
+            >
+              <svg viewBox="0 0 10 6" width="10" height="6" aria-hidden="true">
+                <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" />
+              </svg>
+            </button>
+            <div id="connect-agent-popover" role="dialog" aria-label="Connect Agent" hidden>
+              <form id="connect-agent-form">
+                <label for="agent-provider">Provider</label>
+                <select id="agent-provider">
+                  <option value="claude">claude</option>
+                  <option value="codex">codex</option>
+                </select>
+                <label for="agent-model">Model</label>
+                <select id="agent-model">
+                  <option value="">default</option>
+                  <option value="__custom__">Custom…</option>
+                </select>
+                <input
+                  id="agent-model-custom"
+                  aria-label="Custom model"
+                  maxlength="100"
+                  pattern="[A-Za-z0-9._:\[\]\-]{0,100}"
+                  placeholder="Custom model"
+                  hidden
+                />
+                <label for="agent-effort">Effort</label>
+                <select id="agent-effort">
+                  <option value="">default</option>
+                </select>
+                <input
+                  id="agent-effort-custom"
+                  aria-label="Custom effort"
+                  maxlength="100"
+                  pattern="[A-Za-z0-9._:\[\]\-]{0,100}"
+                  placeholder="default"
+                  hidden
+                />
+                <p id="agent-launch-error" role="alert"></p>
+                <button id="agent-launch-submit" type="submit">Connect</button>
+              </form>
+            </div>
           </div>
+          <span
+            class="agent-badge"
+            id="agent-status"
+            hidden
+            title="The agent is waiting for discussion comments"
+            >Connected</span
+          >
         </div>
-        <span
-          class="agent-badge"
-          id="agent-status"
-          hidden
-          title="The agent is waiting for discussion comments"
-          >Connected</span
-        >
         <button
           id="submit-lgtm"
           title="Finish immediately with LGTM on an empty review. Opens the Finish dialog if there’s feedback to review."
@@ -337,7 +342,7 @@
         </button>
         <button
           id="submit-review"
-          title="Review queued comments and optionally add overall feedback before finishing."
+          title="Review queued comments and optionally add instructions for the agent before finishing."
         >
           Finish
         </button>
@@ -418,17 +423,51 @@
         </div>
       </div>
       <div class="content">
-        <div id="commit-bar" hidden>
+        <div id="commit-bar">
           <div id="commit-bar-context"></div>
           <div class="commit-bar-actions">
             <span id="commit-bar-hash"></span>
             <button id="request-review" hidden>Request Review</button>
             <span id="commit-revision" hidden></span>
+            <button
+              id="comments-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="comments-panel"
+              aria-label="Comments drawer"
+              aria-describedby="comment-count"
+              title="Toggle comments drawer (c)"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H7l-4 2.5V12a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3 2Z"
+                />
+              </svg>
+              <span id="comment-count">0</span>
+              <svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true">
+                <path d="m7 4-4 4 4 4" />
+              </svg>
+            </button>
             <button id="publish-commit" hidden>Publish</button>
           </div>
         </div>
-        <div id="editor-container"></div>
-        <div id="stacked-container" style="display: none"></div>
+        <div class="review-content">
+          <div id="diff-pane">
+            <div id="editor-container"></div>
+            <div id="stacked-container" style="display: none"></div>
+          </div>
+          <aside id="comments-panel" aria-label="Comments" tabindex="-1" hidden>
+            <div
+              id="comments-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize comments drawer"
+              title="Drag to resize, double-click to reset"
+              tabindex="0"
+            ></div>
+            <div id="comments-panel-list"></div>
+          </aside>
+        </div>
       </div>
     </div>
 

@@ -5,6 +5,10 @@ import type { AppContext, Side } from './types/app';
 import type { editor } from 'monaco-editor';
 
 export class NavigationMethods {
+  declare toggleCommentsPanel: AppContext['toggleCommentsPanel'];
+  declare commentsOverlayOpen: AppContext['commentsOverlayOpen'];
+  declare layoutCommentsPanel: AppContext['layoutCommentsPanel'];
+  declare commitMessageOpen: AppContext['commitMessageOpen'];
   declare currentWidget: AppContext['currentWidget'];
   declare isStacked: boolean;
   declare isInline: boolean;
@@ -18,7 +22,9 @@ export class NavigationMethods {
   declare focusedHunkDecorationsOld: AppContext['focusedHunkDecorationsOld'];
   declare focusedLineDecorationsNew: AppContext['focusedLineDecorationsNew'];
   declare focusedLineDecorationsOld: AppContext['focusedLineDecorationsOld'];
-  declare loadFile: (index: number) => Promise<void>;
+  declare loadFile: AppContext['loadFile'];
+  declare revealLineInStacked: AppContext['revealLineInStacked'];
+  declare scrollToFileInStacked: AppContext['scrollToFileInStacked'];
   declare updateStackedDiffStyle: () => void;
   declare isAddedFile: AppContext['isAddedFile'];
   declare showKeyboardHelp: () => void;
@@ -40,27 +46,43 @@ export class NavigationMethods {
 
       // The composed path reaches text fields inside shadow DOM, such as stacked Find.
       const target = e.composedPath()[0];
+      const action = this.matchKeyboardShortcut(e);
       if (
         target instanceof HTMLElement &&
-        (target.matches('input, textarea') || target.isContentEditable)
+        (target.matches('input, textarea, select') || target.isContentEditable) &&
+        !(action === 'toggleCommentsPanel' && target.matches('.monaco-editor textarea.inputarea'))
       ) {
         return;
       }
 
-      // If a comment widget is open, disable all global shortcuts
-      if (this.currentWidget !== null) {
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        this.commentsOverlayOpen &&
+        !this.commitMessageOpen
+      ) {
+        e.preventDefault();
+        this.toggleCommentsPanel();
+        return;
+      }
+      if (this.currentWidget !== null && action !== 'toggleCommentsPanel') {
         return;
       }
 
-      // Match key event to shortcut
-      const action = this.matchKeyboardShortcut(e);
+      if (!action || !this.canRunShortcut(action)) {
+        return;
+      }
       if (action === 'findStackedDiff') {
         if (!e.defaultPrevented && this.openStackedSearch()) {
           e.preventDefault();
         }
         return;
       }
-      if (!action || !this.canRunShortcut(action)) {
+      if (
+        action === 'openComment' &&
+        target instanceof HTMLElement &&
+        target.closest('button, a')
+      ) {
         return;
       }
       if (action === 'submitLgtm' && (e.defaultPrevented || e.repeat)) {
@@ -76,6 +98,9 @@ export class NavigationMethods {
           break;
         case 'previousFile':
           this.previousFile();
+          break;
+        case 'toggleCommentsPanel':
+          this.toggleCommentsPanel();
           break;
         case 'toggleView':
           this.toggleView();
@@ -121,12 +146,39 @@ export class NavigationMethods {
   // Editor-only shortcuts do nothing in the stacked view, where the Monaco editor is
   // hidden or absent. Leave their keys to the browser (e.g. scrolling) there.
   private canRunShortcut(action: KeyboardAction) {
+    if (this.commentsOverlayOpen) {
+      return (
+        action === 'toggleCommentsPanel' ||
+        action === 'toggleView' ||
+        action === 'submitReview' ||
+        action === 'submitLgtm' ||
+        action === 'showHelp' ||
+        action === 'nextCommit' ||
+        action === 'previousCommit'
+      );
+    }
     const needsEditor =
       action === 'lineDown' ||
       action === 'lineUp' ||
       action === 'openComment' ||
       action === 'clearFocus';
     return !needsEditor || (!this.isStacked && !!this.editor);
+  }
+
+  async openDiffFile(index: number, focus?: { side: Side; line: number }) {
+    if (!this.files[index]) {
+      return;
+    }
+    if (this.commentsOverlayOpen) {
+      this.toggleCommentsPanel();
+    }
+    if (!this.isStacked) {
+      await this.loadFile(index, focus);
+    } else if (focus) {
+      await this.revealLineInStacked(index, focus.side, focus.line);
+    } else {
+      await this.scrollToFileInStacked(index);
+    }
   }
 
   toggleView() {
@@ -140,6 +192,7 @@ export class NavigationMethods {
   }
 
   updateViewToggleLabel() {
+    this.layoutCommentsPanel();
     const btn = document.getElementById('toggle-view');
     if (!btn) {
       return;

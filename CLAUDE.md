@@ -22,7 +22,7 @@ just setup-e2e   # first time only
 
 ## Architecture
 
-Backend: `main.rs` (CLI), `server.rs` (routes), `diff.rs` (parsing), `types.rs`, `output.rs`, `config.rs`, `github.rs`, `phab_mcp.rs`, `phabricator.rs`, `store.rs` (SQLite comment persistence).
+Backend: `main.rs` (CLI), `server.rs` (routes), `diff.rs` (parsing), `types.rs`, `output.rs`, `config.rs`, `github.rs`, `phabricator.rs`, `store.rs` (SQLite comment persistence).
 
 Frontend (`web/src/`): `monaco-app.ts` (entry), `file-loading-methods.ts`, `stacked-view-methods.ts`, `comments-ui-methods.ts`, `commit-methods.ts`, `series-methods.ts`, `comment-draft-storage.ts`, `themes.ts`.
 
@@ -54,7 +54,7 @@ Shared behaviour (shortcuts, validation, errors) lives in `comment-form.ts`; whi
 - **Phabricator publishing**: `check_diff_matches` compares Git blob ids from the local `index` lines with blobs hashed from `differential.querydiffs` hunks, so base commit and diff algorithm don't matter. Inlines, comment and verdict go in one `differential.revision.edit`, which fails as a whole. Host notes' `id` is the comment PHID, so a reply publishes as a threaded `replyToCommentPHID` inline.
 - **Phabricator review status**: `my_review` (`waiting`/`done`/`none`), `via_group` and pending reviewer counts come from the reviewers attachment and a viewer `responsiblePHIDs` search; project names and membership are not fetched. The series strip marks reviews waiting on you with an eye icon and shows each revision's status on the meta line; the summary line's link jumps to the next waiting one.
 - **Note actions**: Accept/Ignore/Reply (Discuss while an agent is attached; only Reply on host notes of revisions you don't own; no Reply on a host note another note's `reply_to` names). Phabricator notes carry `dateCreated` as `date` and are listed oldest first per location. Accept and Ignore are persisted dispositions; Finish turns accepted notes into empty-body `in_reply_to` entries.
-- **Commit messages**: the commit bar title expands the commentable message; the sidebar's Overview row summarizes the commit's comments and agent notes, with host notes in their own section; overall feedback goes in the Finish dialog.
+- **Commit messages and comments**: the commit bar title expands the commentable message. The comment count button and `c` toggle a resizable drawer for the current commit, with overall comments at the top. It docks beside the diff when at least 1100px remain for split view or 700px for inline. Otherwise it overlays the diff and closes on Escape or file navigation. Instructions for the agent go in the Finish dialog.
 - **Collapsed sidebar**: hides everything except the collapse button, which reopens it.
 
 ## CLI Flags
@@ -67,7 +67,6 @@ Shared behaviour (shortcuts, validation, errors) lives in `comment-form.ts`; whi
 --listen [--listen-timeout <secs>]    wait for discussion comments from this repo's running review; prints {"status": events|timeout|ended}
 --github-pr-comments <path>        pipe output of: gh api repos/OWNER/REPO/pulls/N/comments
 --github-pr [<N|O/R#N|url>]        fetch a PR's comments with gh; no value = detect PRs of every commit
---phab-mcp-comments <path>         pipe output of: mcp__moz__get_phabricator_revision
 --phab-revision [<D123>]           fetch via Conduit API (needs PHABRICATOR_API_KEY or ~/.arcrc); no value = detect from trailer
 --list-reviews                     list stored review sessions
 --recover [<id>]                   print a stored session's comments
@@ -80,5 +79,5 @@ Required: `file`, `line` (int or `[start, end]`), `side` (`"new"`/`"old"`), `bod
 Optional: `origin` (`"agent"` by default, omitted when default; `"host"` for human notes imported from GitHub or Phabricator), `id`, `author`, `date`, `source_url`, `commit_idx`, `read_only` (note is shown without Accept/Ignore/Reply-or-Discuss), `reply_to` (id of the host note this one answers; only an unanswered host note offers Reply), `discussion_id`, `summary` (boolean, valid only with `discussion_id`; hidden summary for Convert). A note with `discussion_id` is an agent reply accepted only by a running review (`--add-notes` / POST /api/review-notes): it must name a root discussion, is moved to its location, becomes read-only, gets a server-stamped `date` and (if no `id`) a unique id, and renders inside the thread.
 A running review rejects the whole batch (400, one reason per note) when a non-`(commit)` note names a file outside its commit's diff or lacks `commit_idx` in a multi-commit series (`note_location_error`), since such notes can't be placed. Any line of a file in the diff is accepted; both views can expand unchanged context.
 Notes without `id` get one derived from their content (`assign_note_ids`), so ids alone decide which notes are the same, on the server and in the browser.
-Commit-message-level: `file: "(commit)"`, `line: 1`, `side: "new"`.
+Overall: `file: "(commit)"`, scalar `line: 1`, `side: "new"`; lines 2+ comment on the commit message.
 Pull-request-level comments (`--github-pr` fills them from the PR conversation and review summaries) are read-only `file: "(commit)"` notes like Phabricator's general comments (`ReviewNote::overall`), placed on the last commit of a series. Notes without `commit_idx` in a one-commit series are pinned to commit 0 (`tag_single_commit_notes`).

@@ -67,6 +67,7 @@ export class SeriesMethods {
   declare loadFile: (index: number) => Promise<void>;
   declare loadCommitView: () => void;
   declare renderFileList: () => void;
+  declare updateUI: AppContext['updateUI'];
   declare renderProjectInfo: () => void;
   declare eagerPrefetchAllFiles: () => Promise<void>;
   declare isStacked: boolean;
@@ -324,7 +325,7 @@ export class SeriesMethods {
     this.currentFileIndex = 0;
     this._eagerPrefetchStarted = false;
     this.renderSeriesNav();
-    this.renderFileList();
+    this.updateUI();
     this.renderProjectInfo();
 
     let diffData: {
@@ -355,7 +356,7 @@ export class SeriesMethods {
     this.currentFileIsCommit = false;
 
     this.renderSeriesNav();
-    this.renderFileList();
+    this.updateUI();
     this.renderProjectInfo();
 
     if (this.files.length === 0) {

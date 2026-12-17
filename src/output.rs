@@ -147,8 +147,12 @@ fn format_text(
 
 fn format_text_comment(output: &mut String, comment: &Comment) {
     let line_display = comment.line.to_string();
+    let label = comment
+        .comment_type
+        .map(|kind| format!(" [{}]", kind.as_str()))
+        .unwrap_or_default();
     output.push_str(&format!(
-        "{}:{} [{}]\n",
+        "{}:{} [{}]{label}\n",
         comment.file, line_display, comment.side
     ));
     if let Some(note) = &comment.in_reply_to {

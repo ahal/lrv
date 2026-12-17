@@ -1,6 +1,7 @@
-import type { ReviewComment, CommentLine } from './comments';
+import { isCommentType, type ReviewComment, type CommentLine } from './comments';
 import {
   acceptedBody,
+  acceptedType,
   type ReviewNote,
   type NoteDispositions,
   type NoteEdits,
@@ -129,7 +130,7 @@ export async function syncCommentDraftToServer(
         notes: notes
           .filter((note) => note.id && note.disposition && note.disposition !== 'open')
           .map((note) => ({
-            note: { ...note, body: acceptedBody(note) },
+            note: { ...note, body: acceptedBody(note), type: acceptedType(note) },
             disposition: note.disposition,
           })),
       }),
@@ -275,6 +276,9 @@ function sanitizeComment(value: unknown): ReviewComment | null {
     body: raw.body,
   };
 
+  if (isCommentType(raw.type)) {
+    comment.type = raw.type;
+  }
   if (typeof raw.commit_idx === 'number' && Number.isInteger(raw.commit_idx)) {
     comment.commit_idx = raw.commit_idx;
   }
@@ -282,6 +286,9 @@ function sanitizeComment(value: unknown): ReviewComment | null {
   if (raw.in_reply_to && typeof raw.in_reply_to.body === 'string') {
     const { body, id, author, source_url, origin } = raw.in_reply_to;
     comment.in_reply_to = { body };
+    if (isCommentType(raw.in_reply_to.type)) {
+      comment.in_reply_to.type = raw.in_reply_to.type;
+    }
     if (origin === 'agent' || origin === 'host') {
       comment.in_reply_to.origin = origin;
     }
@@ -346,5 +353,11 @@ function sanitizeEdits(value: unknown): NoteEdits {
   if (!value || typeof value !== 'object') {
     return {};
   }
-  return Object.fromEntries(Object.entries(value).filter(([, body]) => typeof body === 'string'));
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([, edit]) =>
+        typeof edit === 'string' ||
+        (typeof edit?.body === 'string' && (edit.type === null || isCommentType(edit.type))),
+    ),
+  );
 }

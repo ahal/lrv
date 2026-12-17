@@ -12,6 +12,7 @@ test('Finish prints remaining comments and published URLs to stdout and exits', 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lrv-publish-stdout-'));
   const calls: string[] = [];
   const inlineBodies: string[] = [];
+  const generalComments: string[] = [];
   const replies: Record<string, string>[] = [];
   let base = '';
   const conduit = createServer((request, response) => {
@@ -56,6 +57,9 @@ test('Finish prints remaining comments and published URLs to stdout and exits', 
       if (method === 'differential.revision.edit') {
         const params = new URLSearchParams(body);
         for (const [key, value] of params) {
+          if (key.endsWith('[type]') && value === 'comment') {
+            generalComments.push(params.get(key.replace('[type]', '[value]'))!);
+          }
           const content = key.match(/^(transactions\[\d+\]\[value\])\[content\]$/);
           if (content) {
             inlineBodies.push(value);
@@ -97,7 +101,16 @@ test('Finish prints remaining comments and published URLs to stdout and exits', 
           body: 'Fix this',
           author: 'Reviewer',
         },
-        { id: 'agent', file: 'a.txt', line: 1, side: 'new', body: 'Agent finding' },
+        {
+          id: 'host-overall',
+          origin: 'host',
+          file: '(commit)',
+          line: 1,
+          side: 'new',
+          body: 'Host general comment',
+          read_only: true,
+        },
+        { id: 'agent', type: 'major', file: 'a.txt', line: 1, side: 'new', body: 'Agent finding' },
       ]),
     );
     server = await startLrv(
@@ -115,6 +128,7 @@ test('Finish prints remaining comments and published URLs to stdout and exits', 
         file: 'a.txt',
         line: 1,
         side: 'new',
+        type: 'nit',
         body: 'Publish this',
       });
       window.__APP!.commentManager.addComment({
@@ -132,20 +146,47 @@ test('Finish prints remaining comments and published URLs to stdout and exits', 
         }),
       );
     });
+    await page.locator('#comments-toggle').click();
+    await expect(page.locator('#comments-overall .review-note-body')).toHaveText(
+      'Host general comment',
+    );
+    await page.getByRole('button', { name: 'Write an overall comment' }).click();
+    await page.locator('#comments-overall textarea').fill('Revision overall');
+    await page.locator('#comments-overall textarea').press('ControlOrMeta+Enter');
+    await page.evaluate(() =>
+      window.__APP!.commentManager.addComment({
+        file: '(commit)',
+        line: 2,
+        side: 'new',
+        body: 'Message line comment',
+      }),
+    );
     await page.locator('#publish-commit').click();
+    await expect(page.locator('.publish-panel .comment-type')).toHaveCount(0);
+    await page.locator('.publish-panel .submit-summary-input').fill('Publish overall');
     await page.locator('.publish-revision').click();
     await expect(page.locator('#publish-commit')).toHaveText('Published ✓');
     expect(calls.filter((method) => method === 'differential.revision.edit')).toHaveLength(1);
-    expect(inlineBodies).toEqual(expect.arrayContaining(['Publish this', 'Edited agent finding']));
+    expect(inlineBodies).toEqual(
+      expect.arrayContaining(['**NIT**\n\nPublish this', '**MAJOR**\n\nEdited agent finding']),
+    );
     expect(inlineBodies).not.toContain('Agent finding');
+    expect(generalComments).toEqual([
+      'Revision overall\n\nMessage line comment\n\nPublish overall',
+    ]);
     expect(replies).toEqual([{ content: '+1', parent: 'PHID-XCMT-parent' }]);
+    await page.getByRole('button', { name: 'Write an overall comment' }).click();
+    await page.locator('#comments-overall textarea').fill('Finish overall');
+    await page.locator('#comments-overall textarea').press('ControlOrMeta+Enter');
     await page.locator('#submit-review').click();
     await page.locator('.confirm-submit-btn').click();
     await expect.poll(() => server!.child.exitCode).toBe(0);
     const result = JSON.parse(server.stdout());
     expect(result.published).toEqual([`${base}/D123`]);
     // A stale accepted host note on someone else's revision is excluded from Finish.
-    expect(result.comments).toEqual([]);
+    expect(result.comments).toEqual([
+      expect.objectContaining({ file: '(commit)', line: 1, side: 'new', body: 'Finish overall' }),
+    ]);
   } finally {
     await server?.stop();
     await new Promise<void>((resolve, reject) =>

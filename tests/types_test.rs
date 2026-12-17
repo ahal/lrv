@@ -39,6 +39,7 @@ fn test_comment_structure() {
         side: lrv::types::Side::New,
         body: "This needs improvement".to_string(),
         commit_idx: None,
+        comment_type: None,
         in_reply_to: None,
     };
 
@@ -120,9 +121,11 @@ fn comments_need_a_body_unless_they_reply_to_a_note() {
         side: lrv::types::Side::New,
         body: body.to_string(),
         commit_idx: None,
+        comment_type: None,
         in_reply_to,
     };
     let note = lrv::types::ReplyTarget {
+        comment_type: None,
         origin: lrv::types::NoteOrigin::Agent,
         id: None,
         author: None,

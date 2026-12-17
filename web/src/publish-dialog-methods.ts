@@ -1,5 +1,5 @@
 import { REVISION_STATE_CLASSES, reviewWaitingLabel } from './phabricator-status';
-import { acceptedBody } from './review-notes';
+import { acceptedBody, acceptedType } from './review-notes';
 import { el } from './dom';
 import { openModal } from './modal';
 import { fetchJSON } from './api';
@@ -186,6 +186,7 @@ export class PublishDialogMethods {
           line: note.line,
           side: note.side,
           body: acceptedBody(note),
+          type: acceptedType(note),
           ...(note.commit_idx === undefined ? {} : { commit_idx: note.commit_idx }),
         })),
       ];

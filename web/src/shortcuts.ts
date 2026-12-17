@@ -5,6 +5,7 @@ export type KeyboardAction =
   | 'previousHunk'
   | 'lineDown'
   | 'lineUp'
+  | 'toggleCommentsPanel'
   | 'toggleView'
   | 'openComment'
   | 'clearFocus'
@@ -22,6 +23,7 @@ export type KeyboardShortcut = {
 };
 
 export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
+  { keys: ['c'], action: 'toggleCommentsPanel', description: 'Toggle comments drawer' },
   { keys: ['Mod+ArrowDown', 'Mod+J'], action: 'nextFile', description: 'Next file' },
   { keys: ['Mod+ArrowUp', 'Mod+K'], action: 'previousFile', description: 'Previous file' },
   { keys: ['Shift+ArrowDown', 'Shift+J'], action: 'nextHunk', description: 'Next hunk' },

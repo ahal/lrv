@@ -324,17 +324,20 @@ for (const stacked of [false, true]) {
         line: 1,
         side: 'new',
         body: 'Fresh summary',
+        type: 'nit',
         discussion_id: summaryRoot.id,
         summary: true,
       });
       await expect(textarea).toHaveValue('Fresh summary');
+      await expect(form.locator('.comment-type')).toHaveValue('nit');
+      await form.locator('.comment-type').selectOption('major');
       await textarea.fill('Edited summary');
       await save.click();
       await expect(remaining).toHaveCount(0);
-      await expect(page.locator('#comment-count')).toHaveText('2');
+      await expect(page.locator('#comment-count')).toHaveText('6');
       expect(await page.evaluate(() => window.__APP!.commentManager.getComments())).toEqual([
         { file: 'a.txt', line: 1, side: 'new', body: 'Typed review comment' },
-        { file: 'a.txt', line: 1, side: 'old', body: 'Edited summary' },
+        { file: 'a.txt', line: 1, side: 'old', body: 'Edited summary', type: 'major' },
       ]);
       expect(await (await page.request.get(`${url}/api/discussions`)).json()).toEqual([]);
       const notes = await (await page.request.get(`${url}/api/review-notes`)).json();
@@ -406,20 +409,21 @@ for (const stacked of [false, true]) {
               ?.disposition ?? 'open',
         ),
       ).toBe('open');
-      await expect(page.locator('#comment-count')).toHaveText('2');
+      await expect(page.locator('#comment-count')).toHaveText('7');
       await page.locator('.discussion-delete-btn').click();
       await expect(page.locator('.discussion')).toHaveCount(0);
       await expect(challenged.locator('.review-note-reply-btn')).toBeVisible({ timeout: 10000 });
       await challenged.locator('.review-note-reply-btn').click();
+      await expect(noteForm.locator('.comment-type')).toHaveCount(0);
       await noteForm.locator('textarea').fill('A real reply');
       await noteForm.locator('button', { hasText: 'Reply' }).click();
-      await expect(page.locator('#comment-count')).toHaveText('3');
+      await expect(page.locator('#comment-count')).toHaveText('8');
       const replyComment = await page.evaluate(() =>
         window.__APP!.commentManager.getComments().at(-1),
       );
       expect(replyComment).toMatchObject({ body: 'A real reply', in_reply_to: expectedNote });
       await page.evaluate(() => window.__APP!.commentManager.removeComment(2));
-      await expect(page.locator('#comment-count')).toHaveText('2');
+      await expect(page.locator('#comment-count')).toHaveText('7');
 
       const finalListener = (async () => {
         for (;;) {
@@ -474,7 +478,7 @@ for (const stacked of [false, true]) {
       const submitted = JSON.parse(server.stdout());
       expect(submitted.comments).toEqual([
         { file: 'a.txt', line: 1, side: 'new', body: 'Typed review comment' },
-        { file: 'a.txt', line: 1, side: 'old', body: 'Edited summary' },
+        { file: 'a.txt', line: 1, side: 'old', body: 'Edited summary', type: 'major' },
       ]);
     } finally {
       for (const listener of listeners) {

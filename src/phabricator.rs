@@ -1,5 +1,6 @@
 use crate::types::{
-    rfc3339_utc, Comment, CommentLine, DiffResponse, NoteOrigin, ReviewAction, ReviewNote, Side,
+    rfc3339_utc, Comment, CommentLine, CommentType, DiffResponse, NoteOrigin, ReviewAction,
+    ReviewNote, Side,
 };
 use anyhow::{Context, Result};
 use reqwest::Client;
@@ -294,13 +295,6 @@ impl PhabricatorClient {
         })
     }
 
-    pub fn with_base_url(&self, base_url: String) -> Self {
-        Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
-            ..self.clone()
-        }
-    }
-
     pub async fn fetch_review_notes(&self, revision: &str) -> Result<Vec<ReviewNote>> {
         let revision_id = parse_revision_id(revision).context("Invalid Phabricator revision")?;
         let monogram = format!("D{revision_id}");
@@ -511,7 +505,9 @@ impl PhabricatorClient {
             if comment.removed.unwrap_or(false) {
                 continue;
             }
-            let body = comment.content.raw.as_deref().unwrap_or("").trim();
+            let raw = comment.content.raw.as_deref().unwrap_or("").trim();
+            let (severity, body) = parse_reviewhelper_inline(raw)
+                .map_or((None, raw), |(severity, body)| (Some(severity), body));
             if body.is_empty() {
                 continue;
             }
@@ -520,6 +516,7 @@ impl PhabricatorClient {
                 .as_ref()
                 .or(transaction.author_phid.as_ref());
             notes.push(ReviewNote {
+                comment_type: severity,
                 origin: NoteOrigin::Host,
                 id: Some(comment.note_id()),
                 file: file_path.to_string(),
@@ -671,6 +668,74 @@ impl RevisionPublish {
     }
 }
 
+// Phabricator only shows Review Helper header badges for allowlisted authors.
+pub(crate) fn format_comment(body: &str, kind: Option<CommentType>) -> String {
+    let Some(kind) = kind else {
+        return body.to_owned();
+    };
+    if kind.is_severity() {
+        return format!("**{}**\n\n{body}", kind.as_str().to_ascii_uppercase());
+    }
+    // Preserve the published format for existing conventional comment drafts.
+    let icon = match kind {
+        CommentType::Nitpick => "info-circle",
+        CommentType::Typo => "keyboard-o",
+        CommentType::Suggestion => "pencil",
+        CommentType::Issue => "exclamation-triangle",
+        CommentType::Question => "question-circle",
+        CommentType::Thought => "comment",
+        CommentType::FollowUp => "share",
+        CommentType::Praise => "thumbs-up",
+        CommentType::Note => "sticky-note",
+        _ => unreachable!("severities are handled above"),
+    };
+    let prefix = format!("{{nav,  icon={icon}, name={}:}} ", kind.as_str());
+    let body = if kind == CommentType::Issue {
+        body.strip_prefix("(IMPORTANT)")
+            .filter(|plain| plain.starts_with(&prefix))
+            .unwrap_or(body)
+    } else {
+        body
+    };
+    if body.starts_with(&prefix) {
+        return body.to_owned();
+    }
+    prefix + body
+}
+
+fn parse_reviewhelper_inline(raw: &str) -> Option<(CommentType, &str)> {
+    let mut lines = raw.split_inclusive('\n');
+    let opening = lines.next()?;
+    let namespace = lines.next()?;
+    if opening.trim_end() != "---" || namespace.trim_end() != "reviewhelper:" {
+        return None;
+    }
+    let mut severity = None;
+    let mut offset = opening.len() + namespace.len();
+    // Phabricator recognizes frontmatter only within the first 12 lines.
+    for line in lines.by_ref().take(10) {
+        offset += line.len();
+        if line.trim_end() == "---" {
+            return Some((severity?, raw[offset..].trim_start_matches(['\r', '\n'])));
+        }
+        let (key, value) = line.trim().split_once(':')?;
+        match key {
+            "severity" if severity.is_none() => {
+                severity = Some(match value.trim() {
+                    "critical" => CommentType::Critical,
+                    "major" => CommentType::Major,
+                    "minor" => CommentType::Minor,
+                    "nit" => CommentType::Nit,
+                    _ => return None,
+                });
+            }
+            "category" => (),
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Build the inlines and general comment for one revision.
 pub fn build_revision_publish(
     comments: &[Comment],
@@ -691,7 +756,7 @@ pub fn build_revision_publish(
             continue;
         }
         if comment.file == "(commit)" {
-            general.push(comment.body.as_str());
+            general.push(format_comment(&comment.body, comment.comment_type));
             continue;
         }
         let (line, length) = match comment.line {
@@ -706,16 +771,16 @@ pub fn build_revision_publish(
             .filter(|id| id.starts_with("PHID-XCMT-"))
             .cloned();
         revision.inlines.push(InlineDraft {
+            body: format_comment(&comment.body, comment.comment_type),
             file: comment.file.clone(),
             is_new_file: comment.side == Side::New,
             line,
             length,
-            body: comment.body.clone(),
             reply_to,
         });
     }
     if let Some(overall) = overall_comment.filter(|s| !s.trim().is_empty()) {
-        general.push(overall);
+        general.push(overall.to_string());
     }
     if !general.is_empty() {
         revision.comment = Some(general.join("\n\n"));
@@ -1157,13 +1222,16 @@ impl PhabricatorClient {
     }
 }
 
-/// The Phabricator API token: from the environment, else from `~/.arcrc` (shared with moz-phab
-/// and arc), where it is stored per host.
-pub fn phabricator_token(base_url: &str) -> Result<String> {
-    if let Ok(token) =
-        std::env::var("PHABRICATOR_API_KEY").or_else(|_| std::env::var("PHABRICATOR_TOKEN"))
-    {
-        return Ok(token);
+/// The Phabricator API token for `base_url`: from the environment when `base_url` is the
+/// configured host, else from `~/.arcrc` (shared with moz-phab and arc), where it is stored per
+/// host. Hosts can come from commit trailers, so the environment's token never goes elsewhere.
+pub fn phabricator_token(base_url: &str, configured_base_url: &str) -> Result<String> {
+    if normalize_base_url(base_url) == normalize_base_url(configured_base_url) {
+        if let Ok(token) =
+            std::env::var("PHABRICATOR_API_KEY").or_else(|_| std::env::var("PHABRICATOR_TOKEN"))
+        {
+            return Ok(token);
+        }
     }
     if let Some(token) =
         dirs::home_dir().and_then(|home| arcrc_token(&home.join(".arcrc"), base_url))
@@ -1175,20 +1243,19 @@ pub fn phabricator_token(base_url: &str) -> Result<String> {
     )
 }
 
+fn normalize_base_url(url: &str) -> &str {
+    url.trim_end_matches('/').trim_end_matches("/api")
+}
+
 fn arcrc_token(path: &std::path::Path, base_url: &str) -> Option<String> {
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    let normalize = |url: &str| {
-        url.trim_end_matches('/')
-            .trim_end_matches("/api")
-            .to_string()
-    };
-    let wanted = normalize(base_url);
+    let wanted = normalize_base_url(base_url);
     value
         .get("hosts")?
         .as_object()?
         .iter()
-        .find(|(host, _)| normalize(host) == wanted)
+        .find(|(host, _)| normalize_base_url(host) == wanted)
         .and_then(|(_, entry)| entry.get("token")?.as_str())
         .map(str::to_string)
 }
@@ -1264,6 +1331,8 @@ pub fn foreign_outdated(validation: &Validation) -> Vec<&RevisionStatusInfo> {
 
 pub struct Publisher {
     targets: Vec<Option<PhabTarget>>,
+    /// The host the environment's token belongs to.
+    configured_base_url: String,
     /// The blobs of each commit's files.
     blobs: Vec<DiffBlobs>,
     validation: tokio::sync::OnceCell<Validation>,
@@ -1275,7 +1344,7 @@ pub struct Publisher {
 impl Publisher {
     #[cfg(test)]
     pub(crate) fn published_for_test() -> Self {
-        let publisher = Self::new(Vec::new(), &[]);
+        let publisher = Self::new(Vec::new(), &[], "");
         publisher
             .validation
             .set(Validation {
@@ -1314,9 +1383,14 @@ impl Publisher {
         publisher
     }
 
-    pub fn new(targets: Vec<Option<PhabTarget>>, diffs: &[DiffResponse]) -> Self {
+    pub fn new(
+        targets: Vec<Option<PhabTarget>>,
+        diffs: &[DiffResponse],
+        configured_base_url: &str,
+    ) -> Self {
         Self {
             targets,
+            configured_base_url: configured_base_url.to_string(),
             blobs: diffs.iter().map(diff_blobs).collect(),
             validation: Default::default(),
             published: Default::default(),
@@ -1388,7 +1462,7 @@ impl Publisher {
                             .then(|| "Revision is on a different server".into()),
                     });
                 }
-                let client = phabricator_token(base)
+                let client = phabricator_token(base, &self.configured_base_url)
                     .and_then(|token| PhabricatorClient::new(base.clone(), token));
                 let client = match client {
                     Ok(client) => client,
@@ -1697,6 +1771,7 @@ mod tests {
             side,
             body: format!("body of {file}"),
             commit_idx,
+            comment_type: None,
             in_reply_to: None,
         }
     }
@@ -2076,6 +2151,7 @@ mod tests {
                     })
                     .collect(),
                 &[parse_diff("").unwrap(), parse_diff("").unwrap()],
+                &base,
             );
             assert_eq!(publisher.own_revisions(), vec![None, None]);
             let validation = publisher.validate().await;
@@ -2237,6 +2313,7 @@ mod tests {
         let reply = Comment {
             body: "Agreed.".into(),
             in_reply_to: Some(ReplyTarget {
+                comment_type: None,
                 origin: crate::types::NoteOrigin::Host,
                 id: Some("PHID-XCMT-parent".into()),
                 author: Some("alice".into()),
@@ -2465,6 +2542,44 @@ mod tests {
     }
 
     #[test]
+    fn typed_comments_use_conventional_remarkup_only_at_publish_time() {
+        assert_eq!(
+            super::format_comment(
+                "(IMPORTANT){nav,  icon=exclamation-triangle, name=issue:} Check this",
+                Some(super::CommentType::Issue),
+            ),
+            "{nav,  icon=exclamation-triangle, name=issue:} Check this",
+        );
+        for (kind, prefix) in [
+            ("nitpick", "{nav,  icon=info-circle, name=nitpick:} "),
+            ("typo", "{nav,  icon=keyboard-o, name=typo:} "),
+            ("suggestion", "{nav,  icon=pencil, name=suggestion:} "),
+            ("issue", "{nav,  icon=exclamation-triangle, name=issue:} "),
+            ("question", "{nav,  icon=question-circle, name=question:} "),
+            ("thought", "{nav,  icon=comment, name=thought:} "),
+            ("follow-up", "{nav,  icon=share, name=follow-up:} "),
+            ("praise", "{nav,  icon=thumbs-up, name=praise:} "),
+            ("note", "{nav,  icon=sticky-note, name=note:} "),
+        ] {
+            let mut note: Comment = serde_json::from_value(serde_json::json!({
+                "file": "(commit)", "line": 1, "side": "new", "type": kind, "body": "Check this"
+            }))
+            .unwrap();
+            let plan = build_revision_publish(
+                std::slice::from_ref(&note),
+                Some("overall"),
+                ReviewAction::Comment,
+            );
+            assert_eq!(plan.comment, Some(format!("{prefix}Check this\n\noverall")));
+            assert_eq!(note.body, "Check this");
+            note.file = "a.rs".into();
+            note.body = format!("{prefix}Check this");
+            let plan = build_revision_publish(&[note], None, ReviewAction::Comment);
+            assert_eq!(plan.inlines[0].body, format!("{prefix}Check this"));
+        }
+    }
+
+    #[test]
     fn revision_publish_joins_general_comments() {
         let comments = vec![
             comment("a.rs", CommentLine::Range((5, 8)), Side::Old, Some(1)),
@@ -2484,6 +2599,7 @@ mod tests {
     #[test]
     fn revision_publish_skips_replies_without_a_body() {
         let note = ReplyTarget {
+            comment_type: None,
             origin: crate::types::NoteOrigin::Agent,
             id: Some("7".into()),
             author: Some("alice".into()),
@@ -2520,7 +2636,7 @@ mod tests {
                 "phid": phid,
                 "authorPHID": null,
                 "removed": false,
-                "content": {"raw": "Why?"}
+                "content": {"raw": "---\nreviewhelper:\n  severity: major\n  category: correctness\n---\nWhy?"}
             })
         };
         let transaction: super::TransactionData = serde_json::from_value(serde_json::json!({
@@ -2535,6 +2651,31 @@ mod tests {
         let ids: Vec<_> = notes.iter().map(|note| note.id.as_deref()).collect();
         assert_eq!(ids, [Some("PHID-XCMT-1"), Some("7")]);
         assert!(notes.iter().all(|note| note.done));
+        assert!(notes.iter().all(|note| {
+            note.body == "Why?" && note.comment_type == Some(super::CommentType::Major)
+        }));
+    }
+
+    #[test]
+    fn inline_side_comes_from_is_new_file() {
+        let client =
+            super::PhabricatorClient::new("http://phab.example".into(), "t".into()).unwrap();
+        let revision: super::RevisionData =
+            serde_json::from_value(serde_json::json!({"id": 1, "fields": {}})).unwrap();
+        let mut notes = Vec::new();
+        for is_new_file in [false, true] {
+            let transaction: super::TransactionData = serde_json::from_value(serde_json::json!({
+                "type": "inline",
+                "authorPHID": null,
+                "fields": {"path": "a.rs", "line": 3, "length": 1, "isNewFile": is_new_file},
+                "comments": [{"id": 7, "phid": null, "authorPHID": null,
+                              "content": {"raw": "text"}}]
+            }))
+            .unwrap();
+            client.append_inline_notes(&mut notes, &revision, &transaction, &HashMap::new());
+        }
+        let sides: Vec<_> = notes.iter().map(|note| note.side).collect();
+        assert_eq!(sides, [Side::Old, Side::New]);
     }
 
     #[test]

@@ -127,6 +127,24 @@ test('draft edits round-trip, sanitize invalid values and keep an otherwise empt
   assert.equal(records.has('only-edits'), false);
 });
 
+test('clearing a note type survives restore and Undo restores the original', async () => {
+  const note: ReviewNote = { ...original, type: 'issue' };
+  const notes = new ReviewNoteManager();
+  notes.setNotes([note]);
+  notes.updateNote(note, {
+    disposition: 'accepted',
+    accepted_body: note.body,
+    accepted_type: null,
+  });
+  await saveCommentDraft('cleared', [], notes.getDispositions(), notes.getEdits());
+  const draft = await loadCommentDraft('cleared');
+  notes.applyDispositions(draft.dispositions, draft.note_edits);
+  assert.equal(acceptedNoteEntries(notes.getNotes())[0]!.type, undefined);
+  notes.updateNote(note, { disposition: 'open' });
+  notes.updateNote(note, { disposition: 'accepted' });
+  assert.equal(acceptedNoteEntries(notes.getNotes())[0]!.type, 'issue');
+});
+
 test('SQLite mirror receives the edited note body', async () => {
   const previous = globalThis.fetch;
   let payload: { notes: Array<{ note: ReviewNote; disposition: string }> };

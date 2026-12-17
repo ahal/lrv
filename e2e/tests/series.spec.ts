@@ -108,12 +108,12 @@ async function makeSeriesRepo(dir: string): Promise<void> {
     # Commit 2: add beta
     echo "beta content" > beta.txt
     git add beta.txt
-    git commit -m "Add beta"
+    git commit -m "Add beta" -m "Explain beta"
 
     # Commit 3: modify alpha
     echo "alpha modified" > alpha.txt
     git add alpha.txt
-    git commit -m "Modify alpha"
+    git commit -m "Modify alpha" -m "Explain alpha"
   `);
 }
 
@@ -428,7 +428,10 @@ test.describe('Series mode E2E', () => {
     await expect(page.locator('#commit-revision')).toContainText(
       'D123 · Needs Review · waiting on your review',
     );
+    await expect(fileTreeRow(page, 'alpha.txt')).toBeVisible();
     await page.locator('.series-commit').nth(0).click();
+    // The diff load rebuilds the strip and its jump button.
+    await expect(fileTreeRow(page, 'beta.txt')).toBeVisible();
     await page.locator('.series-waiting-jump').click();
     await expect(page.locator('.series-commit').nth(1)).toHaveClass(/active/);
     await page.evaluate(() =>
@@ -550,11 +553,20 @@ test.describe('Series mode E2E', () => {
     await page.locator('#commit-bar-title').click();
     const panel = page.locator('#commit-message-panel');
     await panel
-      .getByRole('button', { name: 'Comment on commit message line 1', exact: true })
+      .getByRole('button', { name: 'Comment on commit message line 2', exact: true })
       .click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     const form = panel.locator('.commit-message-comment-form');
     await expect(form.locator('textarea')).toBeFocused();
+    const severity = form.locator('.comment-form-actions > .comment-type:last-child');
+    await expect(severity.locator('option')).toHaveText([
+      'No severity',
+      'Critical',
+      'Major',
+      'Minor',
+      'Nit',
+    ]);
+    await severity.selectOption('minor');
     await form.locator('textarea').fill('Explain why beta is needed');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -565,12 +577,13 @@ test.describe('Series mode E2E', () => {
 
     // Edit inline.
     await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(severity).toHaveValue('minor');
     await panel.locator('.commit-message-thread textarea').fill('Explain why beta exists');
     await panel.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(panel.locator('.commit-message-thread')).toContainText('Explain why beta exists');
 
     // Escape in a form closes only the form; a second Escape closes the panel.
-    await panel.locator('.commit-message-line-text').first().click();
+    await panel.locator('.commit-message-line-text').nth(1).click();
     await expect(form.locator('textarea')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(form).toHaveCount(0);
@@ -584,6 +597,429 @@ test.describe('Series mode E2E', () => {
     await expect(panel.locator('.commit-message-thread')).toHaveCount(0);
   });
 
+  test('Comments drawer shows all comments and notes for the current commit', async ({ page }) => {
+    await openApp(page);
+    await page.evaluate(() => {
+      const app = (window as any).__APP;
+      // Insert file comments first so display sorting differs from the stored indexes.
+      app.commentManager.addComment({
+        file: 'beta.txt',
+        line: [1, 2],
+        side: 'old',
+        body: 'File feedback',
+      });
+      app.commentManager.addComment({
+        file: '(commit)',
+        line: 1,
+        side: 'new',
+        body: 'Message feedback',
+      });
+      app.commentManager.addComment({
+        file: 'beta.txt',
+        line: 3,
+        side: 'new',
+        body: 'Later feedback',
+      });
+      app.commentManager.addComment({
+        file: '(commit)',
+        line: 1,
+        side: 'new',
+        body: 'Other commit feedback',
+        commit_idx: 1,
+      });
+      app.reviewNoteManager.setNotes([
+        {
+          id: 'open',
+          file: 'beta.txt',
+          line: 2,
+          side: 'new',
+          body: 'Open agent note',
+          commit_idx: 0,
+        },
+        {
+          id: 'accepted',
+          origin: 'agent',
+          file: '(commit)',
+          line: 1,
+          side: 'new',
+          body: 'Accepted agent note',
+          commit_idx: 0,
+        },
+        {
+          id: 'ignored',
+          file: 'beta.txt',
+          line: 1,
+          side: 'old',
+          body: 'Ignored agent note',
+          commit_idx: 0,
+        },
+        {
+          id: 'host',
+          origin: 'host',
+          file: 'beta.txt',
+          line: 1,
+          side: 'new',
+          body: 'Host inline note',
+          commit_idx: 0,
+        },
+        {
+          id: 'overall',
+          origin: 'host',
+          file: '(commit)',
+          line: 1,
+          side: 'new',
+          body: 'Host overall note',
+          read_only: true,
+          commit_idx: 0,
+        },
+        {
+          id: 'other',
+          file: '(commit)',
+          line: 1,
+          side: 'new',
+          body: 'Other commit note',
+          commit_idx: 1,
+        },
+        {
+          id: 'discussion',
+          discussion_id: 'thread',
+          file: 'beta.txt',
+          line: 1,
+          side: 'new',
+          body: 'Discussion reply',
+          date: new Date().toISOString(),
+          commit_idx: 0,
+        },
+      ]);
+      app.discussionManager.setDiscussions([
+        {
+          id: 'thread',
+          file: 'beta.txt',
+          line: 2,
+          side: 'new',
+          body: 'Question about agent note',
+          created_at: Date.now(),
+          commit_idx: 0,
+          note: { id: 'open', body: 'Open agent note' },
+        },
+        {
+          id: 'host-thread',
+          file: 'beta.txt',
+          line: 1,
+          side: 'new',
+          body: 'Question about host note',
+          created_at: Date.now(),
+          commit_idx: 0,
+          note: { id: 'host', origin: 'host', body: 'Host inline note' },
+        },
+        {
+          id: 'line-thread',
+          file: 'beta.txt',
+          line: 3,
+          side: 'new',
+          body: 'Standalone line discussion',
+          created_at: Date.now(),
+          commit_idx: 0,
+        },
+        {
+          id: 'other-thread',
+          file: 'beta.txt',
+          line: 1,
+          side: 'new',
+          body: 'Other commit discussion',
+          created_at: Date.now(),
+          commit_idx: 1,
+        },
+      ]);
+    });
+    const diff = page.locator('#diff-pane');
+    const diffBox = await diff.boundingBox();
+    await page.locator('#comments-toggle').click();
+    const overview = page.locator('#comments-panel');
+    const commentsBox = await overview.boundingBox();
+    expect(await diff.boundingBox()).toEqual(diffBox);
+    expect(commentsBox!.width).toBe(400);
+    expect(commentsBox!.x + commentsBox!.width).toBe(diffBox!.x + diffBox!.width);
+    expect(commentsBox!.y).toBe(diffBox!.y);
+    await expect(diff).toBeVisible();
+    await expect(page.locator('#commit-bar')).toBeVisible();
+    await expect(overview.getByRole('heading', { level: 2 })).toHaveText([
+      'Overall comments',
+      'Your comments',
+      'Inline comments',
+    ]);
+    await expect(overview.locator('.overview-comment .overview-location')).toHaveText([
+      'beta.txt:1-2 (old)',
+      'beta.txt:3',
+    ]);
+    const inlineSection = overview.locator('.overview-section').nth(2);
+    await overview
+      .locator('.review-note', { hasText: 'Accepted agent note' })
+      .getByRole('button', { name: 'Accept', exact: true })
+      .click();
+    await inlineSection
+      .locator('.review-note', { hasText: 'Ignored agent note' })
+      .getByRole('button', { name: 'Ignore', exact: true })
+      .click();
+    await expect(inlineSection.locator('.review-note-body')).toHaveText([
+      'Ignored agent note',
+      'Host inline note',
+      'Open agent note',
+    ]);
+    await expect(overview.locator('.review-note-accepted')).toContainText('Accepted agent note');
+    await expect(inlineSection.locator('.review-note-ignored')).toContainText('Ignored agent note');
+    await expect(inlineSection.locator('.agent-note-badge')).toHaveText(['Agent', 'Agent']);
+    await expect(
+      inlineSection
+        .locator('.review-note', { hasText: 'Host inline note' })
+        .locator('.agent-note-badge'),
+    ).toHaveCount(0);
+    await expect(overview).not.toContainText('Other commit');
+    await expect(
+      inlineSection
+        .locator('.overview-note', { hasText: 'Open agent note' })
+        .locator('.discussion'),
+    ).toContainText('Discussion reply');
+    await expect(
+      inlineSection
+        .locator('.overview-note', { hasText: 'Host inline note' })
+        .locator('.discussion'),
+    ).toContainText('Question about host note');
+    await expect(overview.locator('.overview-section').nth(1).locator('.discussion')).toContainText(
+      'Standalone line discussion',
+    );
+    await expect(page.locator('#comment-count')).toHaveText('8');
+    await overview
+      .locator('.overview-comment', { hasText: 'File feedback' })
+      .getByRole('button', { name: 'Delete' })
+      .click();
+    await expect(overview.locator('.overview-comment-body')).toHaveText([
+      'Message feedback',
+      'Later feedback',
+    ]);
+    await overview
+      .locator('.overview-comment', { hasText: 'Later feedback' })
+      .getByRole('button', { name: 'beta.txt:3', exact: true })
+      .click();
+    await expect(overview).toBeHidden();
+    await expect(fileTreeRow(page, 'beta.txt')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.monaco-editor:visible').first()).toBeVisible();
+
+    // In stacked mode the location scrolls the stacked view instead of opening Monaco over it.
+    await page.locator('#toggle-stacked').click();
+    await expect(page.locator('.stacked-code-view')).toBeVisible();
+    await page.setViewportSize({ width: 2000, height: 900 });
+    await page.locator('#comments-toggle').click();
+    await expect(diff).toHaveCSS('width', '1220px');
+    await overview
+      .locator('.overview-note', { hasText: 'Host inline note' })
+      .getByRole('button', { name: 'beta.txt:1', exact: true })
+      .click();
+    await expect(overview).toBeVisible();
+    await expect(page.locator('#editor-container')).toBeHidden();
+    await expect(page.locator('.stacked-code-view')).toBeVisible();
+    await expect(
+      page.locator('.stacked-code-view .review-note', { hasText: 'Host inline note' }),
+    ).toBeVisible();
+    await page.locator('#commit-strip .series-commit').nth(1).click();
+    await expect(overview).toContainText('Other commit feedback');
+    await expect(overview).toContainText('Other commit note');
+    await expect(overview).toContainText('Other commit discussion');
+    await expect(overview).not.toContainText('Later feedback');
+    await expect(page.locator('#comment-count')).toHaveText('2');
+    await page.locator('#commit-strip .series-commit').first().click();
+    await expect(overview).toContainText('Later feedback');
+    await expect(page.locator('#comment-count')).toHaveText('7');
+    await page.locator('#comments-toggle').click();
+    await expect(overview).toBeHidden();
+    await page.keyboard.press('c');
+    await expect(overview).toBeVisible();
+    await page.reload();
+    await expect(overview).toBeHidden();
+    await expect(page.locator('#comments-toggle')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  for (const stacked of [false, true]) {
+    test(`Comments drawer discussions support replies, deletion and conversion (${stacked ? 'stacked' : 'Monaco'})`, async ({
+      page,
+    }) => {
+      await openApp(page);
+      if (stacked) {
+        await page.locator('#toggle-stacked').click();
+        await expect(page.locator('.stacked-code-view')).toBeVisible();
+      }
+      let requestCount = 0;
+      await page.route('**/api/discussions', async (route) => {
+        const request = route.request().postDataJSON();
+        await route.fulfill({
+          json: { ...request, id: `overview-thread-${++requestCount}`, created_at: Date.now() },
+        });
+      });
+      await page.route('**/api/discussions/*', (route) => route.fulfill({ status: 204 }));
+      await page.evaluate((host) => {
+        const app = (window as any).__APP;
+        app.agentAttached = true;
+        document.body.classList.add('agent-attached');
+        app.reviewNoteManager.setNotes([
+          {
+            id: 'overview-note',
+            file: '(commit)',
+            line: 1,
+            side: 'new',
+            body: 'Discuss this note',
+            commit_idx: 0,
+            origin: host ? 'host' : 'agent',
+          },
+        ]);
+      }, stacked);
+      await page.locator('#comments-toggle').click();
+      const overview = page.locator('#comments-panel');
+      const note = overview.locator('.overview-note');
+      const startDiscussion = async () => {
+        await note.getByRole('button', { name: 'Discuss', exact: true }).click();
+        await note.locator('textarea').fill('Question from Comments');
+        await note.locator('textarea').press('ControlOrMeta+Enter');
+        await expect(note.locator('.discussion')).toContainText('Question from Comments');
+      };
+      await startDiscussion();
+      const thread = note.locator('.discussion');
+      await thread.locator('.discussion-reply-btn').click();
+      await thread.locator('textarea').fill('Follow up from Comments');
+      await thread.locator('textarea').press('ControlOrMeta+Enter');
+      await expect(thread).toContainText('Follow up from Comments');
+      await page.evaluate(() => {
+        const app = (window as any).__APP;
+        const root = app.discussionManager.getForFile('(commit)')[0];
+        app.reviewNoteManager.mergeNotes([
+          {
+            id: 'overview-answer',
+            file: root.file,
+            line: root.line,
+            side: root.side,
+            body: 'Live agent answer',
+            discussion_id: root.id,
+            commit_idx: 0,
+            date: new Date().toISOString(),
+            read_only: true,
+          },
+          {
+            id: 'overview-summary',
+            file: root.file,
+            line: root.line,
+            side: root.side,
+            body: 'Hidden summary',
+            discussion_id: root.id,
+            summary: true,
+            commit_idx: 0,
+          },
+        ]);
+      });
+      await expect(thread.locator('.discussion-entry-agent')).toContainText('Live agent answer');
+      await expect(overview).not.toContainText('Hidden summary');
+      expect(await page.evaluate(() => (window as any).__APP.commentManager.getComments())).toEqual(
+        [],
+      );
+      await thread.locator('.discussion-delete-btn').click();
+      await expect(thread).toHaveCount(0);
+      await expect(note).toContainText('Discuss this note');
+      await startDiscussion();
+      await thread.locator('.discussion-convert-btn').click();
+      await expect(overview).toBeVisible();
+      const form = overview.locator('.commit-message-comment-form');
+      await expect(form.locator('.summarize-btn')).toBeVisible();
+      await form.locator('textarea').fill('Converted from Comments');
+      await form.locator('textarea').press('ControlOrMeta+Enter');
+      await expect(overview.locator('.discussion')).toHaveCount(0);
+      await expect(overview.locator('.overview-comment-body')).toHaveText(
+        'Converted from Comments',
+      );
+
+      await page.evaluate(() => {
+        window.__APP!.discussionManager.setDiscussions([
+          {
+            id: 'file-thread',
+            file: 'beta.txt',
+            line: 1,
+            side: 'new',
+            body: 'Inline discussion',
+            created_at: Date.now(),
+            commit_idx: 0,
+          },
+        ]);
+      });
+      await overview.locator('.discussion-convert-btn').click();
+      await expect(overview).toBeHidden();
+      const fileDraft = page.locator('#diff-pane .comment-form-text');
+      await expect(fileDraft).toBeVisible();
+      await fileDraft.fill('Converted inline discussion');
+      await fileDraft.press('ControlOrMeta+Enter');
+      await page.locator('#comments-toggle').click();
+      await expect(overview.locator('.overview-comment-body')).toHaveText([
+        'Converted from Comments',
+        'Converted inline discussion',
+      ]);
+    });
+  }
+
+  for (const stacked of [false, true]) {
+    test(`overall drafts survive commit switches and live notes (${stacked ? 'stacked' : 'Monaco'})`, async ({
+      page,
+    }) => {
+      await openApp(page);
+      if (stacked) {
+        await page.locator('#toggle-stacked').click();
+      }
+      await page.locator('#commit-bar-title').click();
+      await page.locator('#commit-message-panel .commit-message-line-text').first().click();
+      const overall = page.locator('#comments-overall');
+      const textarea = overall.locator('.commit-message-comment-form textarea');
+      await expect(textarea).toBeFocused();
+      await textarea.fill('Unfinished overall');
+      await page.locator('#commit-strip .series-commit').nth(1).click();
+      await overall.getByRole('button', { name: 'Write an overall comment' }).click();
+      await textarea.fill('Other commit draft');
+      await page.locator('#commit-strip .series-commit').first().click();
+      await expect(textarea).toHaveValue('Unfinished overall');
+      await textarea.focus();
+      await page.evaluate(() => {
+        const app = (window as any).__APP;
+        app.reviewNoteManager.mergeNotes([
+          {
+            id: 'live-overall',
+            origin: 'host',
+            file: '(commit)',
+            line: 1,
+            side: 'new',
+            body: 'Live overall host note',
+            commit_idx: 0,
+          },
+        ]);
+      });
+      await expect(textarea).toHaveValue('Unfinished overall');
+      await expect(textarea).toBeFocused();
+      await expect(overall.locator('.review-note-body')).toHaveText('Live overall host note');
+      await expect(page.locator('#commit-message-panel .review-note')).toHaveCount(0);
+      await textarea.press('ControlOrMeta+Enter');
+      await overall.getByRole('button', { name: 'Edit', exact: true }).click();
+      await textarea.fill('Edited overall');
+      await textarea.press('ControlOrMeta+Enter');
+      await expect(overall.locator('.overview-comment-body')).toHaveText('Edited overall');
+      const note = overall.locator('.review-note');
+      await note.getByRole('button', { name: 'Reply', exact: true }).click();
+      await note.locator('textarea').fill('Reply to overall host');
+      await note.locator('textarea').press('ControlOrMeta+Enter');
+      await expect(overall.locator('.overview-comment-body')).toHaveText([
+        'Edited overall',
+        'Reply to overall host',
+      ]);
+      await overall
+        .locator('.overview-comment', { hasText: 'Edited overall' })
+        .getByRole('button', { name: 'Delete' })
+        .click();
+      await expect(overall).not.toContainText('Edited overall');
+    });
+  }
+
   test('commit-message panel dismisses on toggle and outside clicks, keeping a draft', async ({
     page,
   }) => {
@@ -594,7 +1030,7 @@ test.describe('Series mode E2E', () => {
     await title.click();
     await expect(panel).toHaveCount(0);
     await title.click();
-    await panel.locator('.commit-message-line-text').first().click();
+    await panel.locator('.commit-message-line-text').nth(1).click();
     await panel.locator('.commit-message-comment-form textarea').fill('half-written');
     await page.locator('#commit-bar-hash').click();
     await expect(panel).toBeVisible();
@@ -614,11 +1050,11 @@ test.describe('Series mode E2E', () => {
     const panel = page.locator('#commit-message-panel');
     const textarea = panel.locator('.commit-message-comment-form textarea');
     const commits = page.locator('#commit-strip .series-commit');
-    await panel.locator('.commit-message-line-text').first().click();
+    await panel.locator('.commit-message-line-text').nth(1).click();
     await textarea.fill('beta draft');
     await commits.nth(1).click();
     await expect(textarea).toHaveCount(0);
-    await panel.locator('.commit-message-line-text').first().click();
+    await panel.locator('.commit-message-line-text').nth(1).click();
     await textarea.fill('alpha draft');
     await commits.nth(0).click();
     await expect(textarea).toHaveValue('beta draft');
@@ -690,10 +1126,10 @@ test.describe('Series mode E2E', () => {
       });
       await page.route('**/api/discussions/*', (route) => route.fulfill({ status: 204 }));
       await page.locator('#commit-bar-title').click();
-      const panel = page.locator('#commit-message-panel');
+      const panel = page.locator('#comments-overall');
       const form = panel.locator('.commit-message-comment-form');
       const textarea = form.locator('textarea');
-      await panel.locator('.commit-message-line-text').first().click();
+      await page.locator('#commit-message-panel .commit-message-line-text').first().click();
       await expect(form.locator('.discuss-btn')).toBeHidden();
       await textarea.fill('No agent yet');
       await textarea.press('ControlOrMeta+Alt+Enter');
@@ -752,6 +1188,10 @@ test.describe('Series mode E2E', () => {
       );
       await thread.locator('.discussion-convert-btn').click();
       await expect(form.locator('.summarize-btn')).toBeVisible();
+      fail = true;
+      await form.locator('.summarize-btn').click();
+      await expect(form.locator('.comment-error')).toHaveText('No agent is listening any more');
+      fail = false;
       await form.locator('.summarize-btn').click();
       await page.evaluate(() => {
         const app = (window as any).__APP;
@@ -772,7 +1212,7 @@ test.describe('Series mode E2E', () => {
       await expect(textarea).toHaveValue('Message summary');
       await textarea.press('ControlOrMeta+Enter');
       await expect(thread).toHaveCount(0);
-      await expect(panel.locator('.stacked-comment-body')).toHaveText('Message summary');
+      await expect(panel.locator('.overview-comment-body')).toHaveText('Message summary');
       expect(await page.evaluate(() => (window as any).__APP.commentManager.getComments())).toEqual(
         [expect.objectContaining({ file: '(commit)', commit_idx: 0, body: 'Message summary' })],
       );
@@ -850,6 +1290,19 @@ test.describe('Series: first commit has no file changes', () => {
     const commits = page.locator('#commit-strip .series-commit');
     await expect(commits).toHaveCount(2, { timeout: 5000 });
     await expect(commits.first()).toHaveClass(/active/);
+    await page.locator('#comments-toggle').click();
+    await expect(page.locator('#comments-panel .overview-empty')).toBeVisible();
+    await expect(page.locator('.commit-view')).toBeVisible();
+    await page.locator('#comments-toggle').click();
+    await expect(page.locator('.commit-view')).toBeVisible();
+    await expect(page.locator('.commit-view')).toHaveText('No changed files.');
+    await page.locator('#toggle-stacked').click();
+    await page.locator('#comments-toggle').click();
+    await commits.nth(1).click();
+    await expect(page.locator('#comments-panel')).toBeVisible();
+    await expect(fileTreeRow(page, 'hello.txt')).toBeVisible();
+    await page.locator('#comments-toggle').click();
+    await expect(page.locator('.stacked-code-view')).toBeVisible();
   });
 });
 
@@ -1182,13 +1635,13 @@ test.describe('Commit-message notes in a one-commit series', () => {
   test('untagged notes are pinned to the commit', async ({ page }) => {
     await openApp(page);
 
-    await page.locator('#commit-bar-title').click();
-    await expect(page.locator('#commit-message-panel')).toContainText('commit-level note');
+    await page.locator('#comments-toggle').click();
+    await expect(page.locator('#comments-overall')).toContainText('commit-level note');
   });
 
   test('read-only notes have no actions', async ({ page }) => {
     await openApp(page);
-    await page.locator('#commit-bar-title').click();
+    await page.locator('#comments-toggle').click();
 
     const actionable = page.locator('.review-note', { hasText: 'commit-level note' });
     await expect(actionable.getByRole('button', { name: 'Accept' })).toBeVisible();

@@ -1,6 +1,6 @@
+import { COMMENT_SEVERITIES, isCommentType, type CommentType } from './comments';
 import { DiscussionError } from './discussions';
 import { el } from './dom';
-import { MOD_KEY_LABEL } from './platform';
 
 export type CommentFormAction = {
   label: string;
@@ -8,7 +8,7 @@ export type CommentFormAction = {
   className?: string;
   variant?: 'primary' | 'secondary' | 'danger';
   // Run with the trimmed text. Throwing shows the error under the textarea.
-  run: (text: string) => void | Promise<void>;
+  run: (text: string, type?: CommentType) => void | Promise<void>;
   // Actions such as Delete or Summarize don't need any text.
   needsText?: boolean;
   // Shown, with the button disabled, while `run` is pending.
@@ -18,11 +18,14 @@ export type CommentFormAction = {
   // Message for failures other than a missing agent; defaults to the error's own.
   failure?: string;
   // Mod+Alt+Enter runs this action while `enabled` allows it.
-  altShortcut?: { hint: string; enabled: () => boolean };
+  altShortcut?: { enabled: () => boolean };
 };
 
 export type CommentFormOptions = {
   className: string;
+  showCommentType?: boolean | undefined;
+  commentType?: CommentType | undefined;
+  onTypeChange?: (type: CommentType | undefined) => void;
   title?: string | undefined;
   placeholder?: string | undefined;
   value?: string | undefined;
@@ -41,11 +44,12 @@ export type CommentFormOptions = {
 export type CommentForm = {
   root: HTMLElement;
   textarea: HTMLTextAreaElement;
-  setValue: (text: string) => void;
+  setValue: (text: string, type?: CommentType) => void;
   resize: () => void;
 };
 
-const errorText = (err: unknown, failure?: string) => {
+// The message a form shows when an action fails.
+export const errorText = (err: unknown, failure?: string) => {
   if (err instanceof DiscussionError && err.status === 409) {
     return 'No agent is listening any more';
   }
@@ -55,11 +59,52 @@ const errorText = (err: unknown, failure?: string) => {
   return err instanceof Error && err.message ? err.message : 'Something went wrong. Try again.';
 };
 
+function buildCommentTypeSelect(
+  value?: CommentType,
+  onChange?: (type: CommentType | undefined) => void,
+) {
+  const selector = el(
+    'select',
+    {
+      className: 'comment-type',
+      attrs: { 'aria-label': 'Comment severity' },
+    },
+    [
+      el('option', { text: 'No severity', attrs: { value: '' } }),
+      ...COMMENT_SEVERITIES.map((type) =>
+        el('option', {
+          text: type.charAt(0).toUpperCase() + type.slice(1),
+          attrs: { value: type },
+        }),
+      ),
+    ],
+  );
+  let legacyOption: HTMLOptionElement | undefined;
+  const setType = (type?: CommentType) => {
+    legacyOption?.remove();
+    if (type && !COMMENT_SEVERITIES.some((severity) => severity === type)) {
+      legacyOption = el('option', { text: type, attrs: { value: type } });
+      selector.append(legacyOption);
+    }
+    selector.value = type ?? '';
+    selector.dataset['severity'] = selector.value;
+  };
+  setType(value);
+  selector.addEventListener('change', () => {
+    selector.dataset['severity'] = selector.value;
+    onChange?.(isCommentType(selector.value) ? selector.value : undefined);
+  });
+  return { selector, setType };
+}
+
 // The comment form shared by new comments, comment edits, note replies, note
 // edits and discussion follow-ups, in both the Monaco and stacked views. The
 // caller places `root` and removes it; actions decide when the form is done.
 export function buildCommentForm(options: CommentFormOptions): CommentForm {
   const root = el('div', { className: `comment-form ${options.className}` });
+  const severity = options.showCommentType
+    ? buildCommentTypeSelect(options.commentType, options.onTypeChange)
+    : null;
   const title = options.title ? el('h3', { text: options.title }) : null;
   const textarea = el('textarea', {
     className: `comment-form-text${options.autoGrow ? ' comment-form-autogrow' : ''}`,
@@ -99,7 +144,8 @@ export function buildCommentForm(options: CommentFormOptions): CommentForm {
       }
       error.hidden = true;
       try {
-        await action.run(text);
+        const type = severity ? severity.selector.value : options.commentType;
+        await action.run(text, isCommentType(type) ? type : undefined);
       } catch (err) {
         error.textContent = errorText(err, action.failure);
         error.hidden = false;
@@ -132,11 +178,6 @@ export function buildCommentForm(options: CommentFormOptions): CommentForm {
     ...button(action, ''),
   }));
   const altShortcut = alternatives.find(({ action }) => action.altShortcut);
-  const hints = alternatives.flatMap(({ action }) =>
-    action.altShortcut
-      ? [el('span', { className: 'shortcut-hint discuss-hint', text: action.altShortcut.hint })]
-      : [],
-  );
 
   textarea.addEventListener('input', () => {
     options.onInput?.(textarea.value);
@@ -161,10 +202,11 @@ export function buildCommentForm(options: CommentFormOptions): CommentForm {
   });
 
   const alt = alternatives.length
-    ? el('div', { className: 'comment-actions-alt' }, [
-        ...alternatives.map(({ node }) => node),
-        ...hints,
-      ])
+    ? el(
+        'div',
+        { className: 'comment-actions-alt' },
+        alternatives.map(({ node }) => node),
+      )
     : null;
   root.append(
     ...(title ? [title] : []),
@@ -174,17 +216,17 @@ export function buildCommentForm(options: CommentFormOptions): CommentForm {
       submit.node,
       cancel,
       alt,
-      el('span', {
-        className: 'shortcut-hint save-hint',
-        text: `${MOD_KEY_LABEL}+Enter to ${options.submit.label.toLowerCase()}`,
-      }),
+      severity?.selector,
     ]),
   );
   return {
     root,
     textarea,
     resize,
-    setValue: (text) => {
+    setValue: (text, type) => {
+      if (type) {
+        severity?.setType(type);
+      }
       textarea.value = text;
       options.onInput?.(text);
       resize();
@@ -198,9 +240,11 @@ export function openInlineReplyForm(
   container: HTMLElement,
   options: {
     submitLabel: string;
+    showCommentType?: boolean | undefined;
+    commentType?: CommentType | undefined;
     placeholder?: string | undefined;
     value?: string | undefined;
-    onSubmit: (text: string) => void | Promise<void>;
+    onSubmit: (text: string, type?: CommentType) => void | Promise<void>;
     onLayout: () => void;
     onClose?: () => void;
   },
@@ -215,12 +259,14 @@ export function openInlineReplyForm(
   };
   const form = buildCommentForm({
     className: 'inline-reply',
+    showCommentType: options.showCommentType,
+    commentType: options.commentType,
     placeholder: options.placeholder,
     value: options.value,
     submit: {
       label: options.submitLabel,
-      run: async (text) => {
-        await options.onSubmit(text);
+      run: async (text, type) => {
+        await options.onSubmit(text, type);
         close();
       },
     },

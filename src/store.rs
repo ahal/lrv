@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS comments (
     line_end INTEGER NOT NULL,
     side TEXT NOT NULL,
     body TEXT NOT NULL,
-    in_reply_to TEXT
+    in_reply_to TEXT,
+    comment_type TEXT
 );
 CREATE TABLE IF NOT EXISTS note_dispositions (
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -310,7 +311,7 @@ impl CommentStore {
         };
 
         let mut stmt = conn.prepare(
-            "SELECT file, line_start, line_end, side, body, commit_idx, in_reply_to
+            "SELECT file, line_start, line_end, side, body, commit_idx, in_reply_to, comment_type
              FROM comments WHERE session_id = ?1 ORDER BY position",
         )?;
         let mut comments = stmt
@@ -329,6 +330,9 @@ impl CommentStore {
                     },
                     side: if side == "old" { Side::Old } else { Side::New },
                     body: row.get(4)?,
+                    comment_type: row
+                        .get::<_, Option<String>>(7)?
+                        .and_then(|kind| serde_json::from_value(kind.into()).ok()),
                     commit_idx: commit_idx.map(|i| i as usize),
                     in_reply_to: in_reply_to
                         .and_then(|json| serde_json::from_str::<ReplyTarget>(&json).ok()),
@@ -352,8 +356,10 @@ impl CommentStore {
                     line: note.line,
                     side: note.side,
                     body: String::new(),
+                    comment_type: note.comment_type,
                     commit_idx: note.commit_idx,
                     in_reply_to: Some(ReplyTarget {
+                        comment_type: note.comment_type,
                         origin: note.origin,
                         id: note.id,
                         author: note.author,
@@ -369,12 +375,19 @@ impl CommentStore {
 
 /// Bring a database created by an older lrv up to date with `SCHEMA`.
 fn migrate(conn: &Connection) -> Result<()> {
-    let has_in_reply_to = conn
-        .prepare("SELECT 1 FROM pragma_table_info('comments') WHERE name = 'in_reply_to'")?
-        .exists([])?;
-    if !has_in_reply_to {
-        conn.execute("ALTER TABLE comments ADD COLUMN in_reply_to TEXT", [])?;
+    let tx = conn.unchecked_transaction()?;
+    for column in ["in_reply_to", "comment_type"] {
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('comments') WHERE name = ?1")?
+            .exists([column])?
+        {
+            tx.execute(
+                &format!("ALTER TABLE comments ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -436,8 +449,8 @@ fn write_comments(tx: &rusqlite::Transaction<'_>, id: i64, comments: &[Comment])
     let mut insert = tx.prepare(
         "INSERT INTO comments
              (session_id, position, commit_idx, file, line_start, line_end, side, body,
-              in_reply_to)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+              in_reply_to, comment_type)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for (position, comment) in comments.iter().enumerate() {
         let (start, end) = match &comment.line {
@@ -458,6 +471,7 @@ fn write_comments(tx: &rusqlite::Transaction<'_>, id: i64, comments: &[Comment])
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,
+            comment.comment_type.map(|kind| kind.as_str()),
         ])?;
     }
     Ok(())

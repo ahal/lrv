@@ -26,6 +26,7 @@ import { FileLoadingMethods } from './file-loading-methods';
 import { NavigationMethods } from './navigation-methods';
 import { CommitBarMethods } from './commit-bar-methods';
 import { CommitMethods } from './commit-methods';
+import { CommentsPanelMethods } from './comments-panel-methods';
 import { CommentsUIMethods } from './comments-ui-methods';
 import { ReviewNoteMethods } from './review-note-methods';
 import { PublishDialogMethods } from './publish-dialog-methods';
@@ -66,6 +67,18 @@ function applyMixin(TargetClass: Constructor, MethodsClass: Constructor) {
 }
 
 export class MonacoApp {
+  commentsPanelOpen = false;
+  get commentsOverlayOpen() {
+    return (
+      this.commentsPanelOpen &&
+      document.getElementById('comments-panel')!.classList.contains('overlay')
+    );
+  }
+  declare setupCommentsPanel: AppContext['setupCommentsPanel'];
+  declare layoutCommentsPanel: AppContext['layoutCommentsPanel'];
+  declare toggleCommentsPanel: AppContext['toggleCommentsPanel'];
+  declare renderCommentsPanel: AppContext['renderCommentsPanel'];
+  declare openDiffFile: AppContext['openDiffFile'];
   agentAttached = false;
   commitMessageOpen = false;
   commitMessageDrafts: AppContext['commitMessageDrafts'] = new Map();
@@ -166,7 +179,7 @@ export class MonacoApp {
   declare setAgentState: (state: AgentState) => void;
   declare setupConnectAgent: () => void;
   declare setupRequestReview: () => void;
-  declare updateCommitBarVisibility: () => void;
+  declare updateRequestReviewButton: () => void;
 
   constructor() {
     this.commentManager = new CommentManager();
@@ -225,6 +238,7 @@ export class MonacoApp {
       }
     });
     this.discussionManager.onChange(() => {
+      this.renderCommentsPanel();
       if (this.currentFileIsCommit) {
         this.loadCommitView();
       }
@@ -233,6 +247,7 @@ export class MonacoApp {
       this.renderFileList();
     });
     this.reviewNoteManager.onChange(() => {
+      this.updateUI();
       this.renderCommitMessagePanel();
       this.persistComments();
       this.renderReviewNotes();
@@ -693,11 +708,7 @@ export class MonacoApp {
         }
         const index = Number(li.dataset.index ?? -1);
         if (index >= 0) {
-          if (this.isStacked) {
-            void this.scrollToFileInStacked(index);
-          } else {
-            this.loadFile(index);
-          }
+          void this.openDiffFile(index);
         }
       }
     });
@@ -712,6 +723,8 @@ export class MonacoApp {
 
     this.setupRequestReview();
     this.setupCommitMessagePanel();
+    this.setupCommentsPanel();
+    this.updateUI();
     this.setupConnectAgent();
 
     $('#submit-review')?.addEventListener('click', () => {
@@ -838,3 +851,5 @@ applyMixin(MonacoApp, PublishDialogMethods);
 applyMixin(MonacoApp, ConnectAgentMethods);
 
 applyMixin(MonacoApp, CommitBarMethods);
+
+applyMixin(MonacoApp, CommentsPanelMethods);

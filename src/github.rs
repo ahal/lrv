@@ -176,6 +176,7 @@ fn notes_from_comments(comments: Vec<GhComment>, diffs: &[DiffResponse]) -> Vec<
         }
 
         notes.push(ReviewNote {
+            comment_type: None,
             origin: NoteOrigin::Host,
             id: Some(comment.id.to_string()),
             file: path.clone(),

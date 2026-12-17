@@ -1525,7 +1525,9 @@ async fn events(
                 .to_string(),
         ))
     });
-    Sse::new(stream.merge(presence)).keep_alive(KeepAlive::default())
+    // After a network change, Firefox closes connections that receive nothing within
+    // a few seconds, and its EventSource then gives up for good.
+    Sse::new(stream.merge(presence)).keep_alive(KeepAlive::new().interval(Duration::from_secs(2)))
 }
 
 async fn get_review_notes(State(state): State<AppState>) -> Json<Vec<ReviewNote>> {
@@ -2011,6 +2013,7 @@ struct PublishRequest {
     revision: String,
     comments: Vec<Comment>,
     overall_comment: Option<String>,
+    overall_comment_type: Option<crate::types::CommentType>,
     #[serde(default)]
     action: crate::types::ReviewAction,
 }
@@ -2025,11 +2028,16 @@ async fn publish_phabricator(
     if payload.comments.iter().any(|c| !c.is_valid()) {
         return (StatusCode::BAD_REQUEST, "Invalid comment".into());
     }
+    let overall = payload
+        .overall_comment
+        .as_deref()
+        .filter(|body| !body.trim().is_empty())
+        .map(|body| crate::phabricator::format_comment(body, payload.overall_comment_type));
     match publisher
         .publish_revision(
             &payload.revision,
             &payload.comments,
-            payload.overall_comment.as_deref(),
+            overall.as_deref(),
             payload.action,
             payload.testing_tag.as_deref(),
         )

@@ -217,7 +217,9 @@ test.describe('Review Workflow E2E', () => {
   });
 
   for (const mode of ['file by file', 'stacked'] as const) {
-    test(`switching files restores scroll position in ${mode} view`, async ({ page }) => {
+    test(`switching files or Comments restores scroll position in ${mode} view`, async ({
+      page,
+    }) => {
       await stopServer();
       for (const file of ['file2.txt', 'file3.txt']) {
         const lines = Array.from({ length: 250 }, (_, index) => `${file} line ${index + 1}`);
@@ -265,6 +267,26 @@ test.describe('Review Workflow E2E', () => {
       await fileTreeRow(page, 'file2.txt').click();
       await expect.poll(getScrollTop).toBe(1000);
 
+      const toggle = page.locator('#comments-toggle');
+      const comments = page.locator('#comments-panel');
+      const diff = page.locator('#diff-pane');
+      const originalBounds = await diff.boundingBox();
+      await toggle.press('Enter');
+      await expect(comments).toBeFocused();
+      await expect(comments).toBeVisible();
+      expect(await diff.boundingBox()).toEqual(originalBounds);
+      await page.keyboard.press('ControlOrMeta+ArrowDown');
+      await page.keyboard.press('c');
+      await expect(comments).toBeHidden();
+      await expect(diff).toBeVisible();
+      await expect(fileTreeRow(page, 'file2.txt')).toHaveAttribute('aria-selected', 'true');
+      await expect.poll(getScrollTop).toBe(1000);
+
+      await toggle.click();
+      await fileTreeRow(page, 'file2.txt').click();
+      await expect(comments).toBeHidden();
+      await expect.poll(getScrollTop).toBe(1000);
+
       if (stacked) {
         const navigations = await page.evaluate(async () => {
           const app = window.__APP!;
@@ -287,8 +309,81 @@ test.describe('Review Workflow E2E', () => {
         });
         expect(navigations).toEqual(['file3.txt']);
       }
+
+      await toggle.click();
+      await fileTreeRow(page, 'file2.txt').click();
+      await expect(comments).toBeHidden();
+      await page.evaluate(() => {
+        window.__APP!.commentManager.addComment({
+          file: 'file3.txt',
+          line: 150,
+          side: 'new',
+          body: 'Feedback deep in the file',
+        });
+      });
+      await toggle.click();
+      await comments.getByRole('button', { name: 'file3.txt:150' }).click();
+      await expect(comments).toBeHidden();
+      await expect(fileTreeRow(page, 'file3.txt')).toHaveAttribute('aria-selected', 'true');
+      await expect(diff.getByText('file3.txt line 150', { exact: true })).toBeInViewport();
+
+      if (!stacked) {
+        await page.evaluate(() => window.__APP!.editor!.getModifiedEditor().focus());
+        await page.keyboard.press('c');
+        await expect(comments).toBeVisible();
+      }
     });
   }
+
+  test('comments drawer docks by available diff width and remembers a resized width', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await openApp(page);
+    const drawer = page.locator('#comments-panel');
+    const toggle = page.locator('#comments-toggle');
+    const diff = page.locator('#diff-pane');
+    const handle = page.getByRole('separator', { name: 'Resize comments drawer' });
+    await toggle.click();
+    await expect(drawer).toHaveCSS('width', '480px');
+    await expect(diff).toHaveCSS('width', '1160px');
+    await drawer.getByRole('button', { name: 'Write an overall comment' }).click();
+    const draft = drawer.locator('textarea');
+    await draft.fill('Keep this draft while resizing');
+    const bounds = (await handle.boundingBox())!;
+    const x = bounds.x + bounds.width / 2;
+    await page.mouse.move(x, bounds.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(x - 60, bounds.y + 40);
+    await expect(diff).toHaveCSS('width', '1100px');
+    await page.mouse.move(x - 80, bounds.y + 40);
+    await page.mouse.up();
+    await expect(drawer).toHaveCSS('width', '560px');
+    await expect(diff).toHaveCSS('width', '1100px');
+    await page.locator('#sidebar-collapse-btn').click();
+    await expect(diff).toHaveCSS('width', '1328px');
+    await page.locator('#sidebar-collapse-btn').click();
+    await expect(diff).toHaveCSS('width', '1100px');
+    await page.locator('#toggle-view').click();
+    await expect(diff).toHaveCSS('width', '1080px');
+    await expect(draft).toHaveValue('Keep this draft while resizing');
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeVisible();
+    await page.setViewportSize({ width: 1500, height: 900 });
+    await expect(diff).toHaveCSS('width', '700px');
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await expect(diff).toHaveCSS('width', '1220px');
+    await page.reload();
+    await toggle.click();
+    await expect(drawer).toHaveCSS('width', '560px');
+    await handle.press('ArrowRight');
+    await expect(drawer).toHaveCSS('width', '540px');
+    await handle.dblclick();
+    await expect(drawer).toHaveCSS('width', '400px');
+    await drawer.getByRole('button', { name: 'Close comments' }).click();
+    await expect(drawer).toBeHidden();
+  });
 
   test('should display diff content in both panels', async ({ page }) => {
     await openApp(page);
@@ -619,7 +714,8 @@ test.describe('Review Workflow E2E', () => {
     await submit.click();
     await expect(page.locator('#submit-menu')).toHaveCount(0);
     await expect(page.locator('#publish-commit')).toBeHidden();
-    await expect(page.locator('#commit-bar')).toBeHidden();
+    await expect(page.locator('#commit-bar')).toBeVisible();
+    await expect(page.locator('#commit-bar-title')).toHaveText('(no commit)');
     await expect(page.locator('.submit-review-modal')).toBeVisible();
   });
 
@@ -1189,7 +1285,7 @@ test.describe('Review Workflow E2E', () => {
     await expect.poll(() => commentDraftCount(page)).toBe(1);
     await page.reload();
     await page.locator('#restore-yes-btn').click();
-    await expect(page.locator('#comment-count')).toHaveText('0');
+    await expect(page.locator('#comment-count')).toHaveText('3');
     await expect(page.locator('.review-note-status-accepted')).toHaveCount(1);
     await page.locator('#submit-review').click();
     await expect(page.locator('.submit-review-modal')).toContainText(
@@ -1214,10 +1310,10 @@ test.describe('Review Workflow E2E', () => {
     const note = page.locator('.review-note').first();
     await note.locator('button', { hasText: 'Accept' }).click();
     await expect(note).toContainText('Accepted');
-    await expect(page.locator('#comment-count')).toHaveText('0');
+    await expect(page.locator('#comment-count')).toHaveText('3');
     await note.locator('button', { hasText: 'Undo' }).click();
     await expect(note.locator('button', { hasText: 'Accept' })).toHaveCount(1);
-    await expect(page.locator('#comment-count')).toHaveText('0');
+    await expect(page.locator('#comment-count')).toHaveText('3');
   });
 
   test('preloader hides once the stacked view renders at startup', async ({ page }) => {
@@ -1539,15 +1635,17 @@ test.describe('Review Workflow E2E', () => {
       return app?.files?.length > 0 && app?.commentDraftKey;
     });
 
-    await page.evaluate(() => {
-      const app = (window as any).__APP;
-      app.commentManager.addComment({
-        file: app.files[0].path,
-        line: 1,
-        side: 'new',
-        body: 'Keep this comment after reload',
-      });
-    });
+    await page.locator('#comments-toggle').click();
+    const overall = page.locator('#comments-overall');
+    await overall.getByRole('button', { name: 'Write an overall comment' }).click();
+    await overall.locator('textarea').fill('Keep this comment after reload');
+    await overall.locator('textarea').press('ControlOrMeta+Enter');
+    await expect(overall.locator('.overview-comment-body')).toHaveText(
+      'Keep this comment after reload',
+    );
+    await expect
+      .poll(async () => (await recoverStoredComments()).map((c) => c.body))
+      .toEqual(['Keep this comment after reload']);
 
     await expect(page.locator('#comment-count')).toHaveText('1');
     await expect.poll(() => commentDraftCount(page)).toBe(1);
@@ -1558,10 +1656,26 @@ test.describe('Review Workflow E2E', () => {
     await page.locator('#restore-yes-btn').click();
 
     await expect(page.locator('#comment-count')).toHaveText('1');
+    await expect(page.locator('#comments-panel')).toBeHidden();
+    await page.locator('#comments-toggle').click();
+    await expect(overall.locator('.overview-comment-body')).toHaveText(
+      'Keep this comment after reload',
+    );
     await page.locator('#submit-review').click();
-    await expect(page.locator('text=Keep this comment after reload')).toBeVisible();
+    await expect(page.locator('.submit-review-modal')).toContainText(
+      'Keep this comment after reload',
+    );
 
+    const completed = page.waitForRequest('**/api/complete');
     await page.locator('.confirm-submit-btn').click();
+    expect((await completed).postDataJSON().comments).toEqual([
+      expect.objectContaining({
+        file: '(commit)',
+        line: 1,
+        side: 'new',
+        body: 'Keep this comment after reload',
+      }),
+    ]);
     await expect(page.locator('text=Review finished')).toBeVisible({ timeout: 3000 });
     await expect.poll(() => commentDraftCount(page)).toBe(0);
   });
@@ -1597,30 +1711,45 @@ test.describe('Review Workflow E2E', () => {
     expect(recovered.map((c) => c.body)).toEqual(['Recoverable from sqlite']);
   });
 
-  test('header controls have equal spacing and height', async ({ page }) => {
+  test('header controls align and the Agent split button has no internal gap', async ({ page }) => {
     await openApp(page);
-    const boxes = await page.evaluate(() => {
-      const ids = [
-        'help-btn',
-        'settings-btn',
-        'toggle-view',
-        'toggle-stacked',
-        'connect-agent',
-        'connect-agent-options',
-        'submit-lgtm',
-        'submit-review',
-      ];
-      return ids
-        .map((id) => document.getElementById(id)!.getBoundingClientRect())
-        .map((r) => ({ left: r.left, right: r.right, top: r.top, height: r.height }));
-    });
-    for (const [index, box] of boxes.entries()) {
-      expect(box.height).toBe(30);
-      expect(box.top).toBe(boxes[0]!.top);
-      if (index > 0) {
-        expect(box.left - boxes[index - 1]!.right).toBeCloseTo(4, 1);
-      }
+    const groups = [
+      'help-btn',
+      'settings-btn',
+      'toggle-view',
+      'toggle-stacked',
+      'agent-slot',
+      'submit-lgtm',
+      'submit-review',
+    ];
+    const agentButtons = ['connect-agent', 'connect-agent-options'] as const;
+    const controls = [...groups, ...agentButtons];
+    for (const id of controls) {
+      await expect(page.locator(`#${id}`)).toBeVisible();
     }
+    const boxes = await page.evaluate(
+      (ids) =>
+        Object.fromEntries(
+          ids.map((id) => {
+            const { left, right, top, height } = document
+              .getElementById(id)!
+              .getBoundingClientRect();
+            return [id, { left, right, top, height }];
+          }),
+        ),
+      controls,
+    );
+    const reference = boxes['submit-review'];
+    for (const id of controls) {
+      expect(boxes[id].top, `${id} top`).toBeCloseTo(reference.top, 1);
+      expect(boxes[id].height, `${id} height`).toBeCloseTo(reference.height, 1);
+    }
+    for (const [index, id] of groups.slice(1).entries()) {
+      const previous = groups[index]!;
+      expect(boxes[id].left - boxes[previous].right, `gap before ${id}`).toBeCloseTo(4, 1);
+    }
+    const [connect, options] = agentButtons;
+    expect(boxes[options].left - boxes[connect].right).toBeCloseTo(0, 1);
   });
 
   test('should open and save settings', async ({ page }) => {
