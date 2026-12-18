@@ -105,7 +105,7 @@ Notes:
 - Review notes are display-only annotations. They reserve space below the
   target line in the diff and are not included in submitted review output.
   `--review-notes-file` accepts a JSON array of objects with `file`, `line`,
-  `side`, and `body`; optional fields include `author`, `date`, `source_url`,
+  `side`, and `body`. Optional fields include `type`, `author`, `date`, `source_url`,
   and `commit_idx`.
 - For a local LLM pre-review, the agent should review the diff before starting
   `lrv`, write its findings as review notes JSON, and pass that file with
@@ -136,11 +136,18 @@ Review notes JSON shape:
     "file": "src/file.rs",
     "line": 42,
     "side": "new",
+    "type": "minor",
     "body": "Comment text shown inline.",
     "author": "Local LLM review"
   }
 ]
 ```
+
+Choose Critical, Major, Minor or Nit for an inline comment, or leave the
+severity unset. The JSON stores the lowercase value in `type`, separate
+from `body`. lrv shows the severity in the comment header. Publishing to
+Phabricator puts the severity on a bold line above the comment because
+Phabricator limits Review Helper header badges to allowlisted accounts.
 
 ### Discussing with an agent
 

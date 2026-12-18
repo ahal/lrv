@@ -7,6 +7,7 @@ fn test_text_output_single_and_range_lines() {
             side: lrv::types::Side::New,
             body: "single line".to_string(),
             commit_idx: None,
+            comment_type: Some(lrv::types::CommentType::Issue),
             in_reply_to: None,
         },
         lrv::types::Comment {
@@ -15,13 +16,14 @@ fn test_text_output_single_and_range_lines() {
             side: lrv::types::Side::Old,
             body: "range line".to_string(),
             commit_idx: None,
+            comment_type: None,
             in_reply_to: None,
         },
     ];
 
     let text =
         lrv::output::format_output(comments, &lrv::output::OutputFormat::Text, &[], false, None);
-    assert!(text.contains("a.rs:3 [new]"));
+    assert!(text.contains("a.rs:3 [new] [issue]"));
     assert!(text.contains("b.rs:10-12 [old]"));
 }
 
@@ -34,6 +36,7 @@ fn test_json_output_line_shape() {
             side: lrv::types::Side::New,
             body: "single".to_string(),
             commit_idx: None,
+            comment_type: None,
             in_reply_to: None,
         },
         lrv::types::Comment {
@@ -42,6 +45,7 @@ fn test_json_output_line_shape() {
             side: lrv::types::Side::Old,
             body: "range".to_string(),
             commit_idx: None,
+            comment_type: None,
             in_reply_to: None,
         },
     ];
@@ -94,6 +98,7 @@ fn test_series_json_output_nested_by_commit() {
             side: lrv::types::Side::New,
             body: "comment on first".to_string(),
             commit_idx: Some(0),
+            comment_type: None,
             in_reply_to: None,
         },
         lrv::types::Comment {
@@ -102,6 +107,7 @@ fn test_series_json_output_nested_by_commit() {
             side: lrv::types::Side::New,
             body: "comment on second".to_string(),
             commit_idx: Some(1),
+            comment_type: None,
             in_reply_to: None,
         },
     ];
@@ -216,7 +222,9 @@ fn reply(body: &str) -> lrv::types::Comment {
         side: lrv::types::Side::New,
         body: body.to_string(),
         commit_idx: None,
+        comment_type: None,
         in_reply_to: Some(lrv::types::ReplyTarget {
+            comment_type: None,
             origin: lrv::types::NoteOrigin::Agent,
             id: Some("42".to_string()),
             author: Some("alice".to_string()),

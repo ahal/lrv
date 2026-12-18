@@ -29,7 +29,7 @@ export class DiscussionMethods {
     });
   }
 
-  async summarizeDiscussion(root: Discussion): Promise<string> {
+  async summarizeDiscussion(root: Discussion) {
     // Wait from before sending, so a fast reply can't be missed.
     const summary = this.reviewNoteManager.nextSummary(root.id);
     await this.discussionManager.send({
@@ -37,7 +37,7 @@ export class DiscussionMethods {
       body: 'Summarize this thread as a review comment.',
       summarize: true,
     });
-    return (await summary).body;
+    return summary;
   }
 
   buildDiscussionNode(root: Discussion) {

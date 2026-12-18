@@ -1,9 +1,10 @@
 import { commentContainsLine } from './comments';
-import type { CommentLine } from './comments';
+import type { CommentLine, CommentType } from './comments';
 
 export type NoteDisposition = 'open' | 'accepted' | 'ignored';
 export type NoteDispositions = Record<string, NoteDisposition>;
-export type NoteEdits = Record<string, string>;
+// Body-only edits retain the original type. A null override clears the label.
+export type NoteEdits = Record<string, string | { body: string; type: CommentType | null }>;
 
 export type ReviewNote = {
   origin?: 'agent' | 'host';
@@ -16,6 +17,8 @@ export type ReviewNote = {
   line: CommentLine;
   side: 'old' | 'new';
   body: string;
+  type?: CommentType | undefined;
+  accepted_type?: CommentType | null | undefined;
   author?: string;
   date?: string;
   source_url?: string;
@@ -24,6 +27,10 @@ export type ReviewNote = {
   disposition?: NoteDisposition;
   accepted_body?: string | undefined;
 };
+
+export function acceptedType(note: ReviewNote): CommentType | undefined {
+  return note.accepted_type === undefined ? note.type : (note.accepted_type ?? undefined);
+}
 
 export function acceptedBody(note: ReviewNote): string {
   return note.accepted_body ?? note.body;
@@ -85,10 +92,12 @@ export class ReviewNoteManager {
   }
 
   private withDisposition(note: ReviewNote): ReviewNote {
+    const edit = note.id ? this.edits[note.id] : undefined;
     return {
       ...note,
       disposition: (note.id && this.dispositions[note.id]) || 'open',
-      accepted_body: note.id ? this.edits[note.id] : undefined,
+      accepted_body: typeof edit === 'string' ? edit : edit?.body,
+      accepted_type: typeof edit === 'object' ? edit.type : undefined,
     };
   }
 
@@ -179,10 +188,17 @@ export class ReviewNoteManager {
     const note = this.notes[idx]!;
     if (note.id) {
       if ('accepted_body' in patch) {
-        if (patch.accepted_body === undefined || patch.accepted_body === note.body) {
-          delete this.edits[note.id];
-        } else {
+        const type = patch.accepted_type;
+        if (
+          patch.accepted_body !== undefined &&
+          type !== undefined &&
+          type !== (note.type ?? null)
+        ) {
+          this.edits[note.id] = { body: patch.accepted_body, type };
+        } else if (patch.accepted_body !== undefined && patch.accepted_body !== note.body) {
           this.edits[note.id] = patch.accepted_body;
+        } else {
+          delete this.edits[note.id];
         }
       }
       if (patch.disposition === 'open' || patch.disposition === 'ignored') {

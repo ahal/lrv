@@ -1,4 +1,34 @@
-import { acceptedBody, type ReviewNote } from './review-notes';
+import { acceptedBody, acceptedType, type ReviewNote } from './review-notes';
+import { el } from './dom';
+
+export const COMMENT_SEVERITIES = ['critical', 'major', 'minor', 'nit'] as const;
+const COMMENT_TYPES = [
+  ...COMMENT_SEVERITIES,
+  'nitpick',
+  'typo',
+  'suggestion',
+  'issue',
+  'question',
+  'thought',
+  'follow-up',
+  'praise',
+  'note',
+] as const;
+export type CommentType = (typeof COMMENT_TYPES)[number];
+
+export function isCommentType(value: unknown): value is CommentType {
+  return COMMENT_TYPES.some((type) => type === value);
+}
+
+export function commentSeverityBadge(type: CommentType | undefined): HTMLElement | null {
+  return type
+    ? el('span', {
+        className: 'comment-severity-badge',
+        text: type,
+        attrs: { 'data-severity': type },
+      })
+    : null;
+}
 
 export type CommentLine = number | [number, number];
 
@@ -8,6 +38,7 @@ export type ReplyTarget = {
   id?: string;
   author?: string;
   body: string;
+  type?: CommentType | undefined;
   source_url?: string;
 };
 
@@ -16,6 +47,7 @@ export type ReviewComment = {
   line: CommentLine;
   side: 'old' | 'new';
   body: string;
+  type?: CommentType | undefined;
   commit_idx?: number;
   /** With no body, the comment asks the agent to address the note; with one, it is a reply. */
   in_reply_to?: ReplyTarget;
@@ -27,9 +59,9 @@ export function isAcceptRequest(comment: ReviewComment): boolean {
 }
 
 /** Text to show for a comment, which for a bare address request is a description of it. */
-export function commentDisplayText(comment: ReviewComment): string {
+export function commentDisplayText(comment: ReviewComment, includeType = true): string {
   if (!isAcceptRequest(comment)) {
-    return comment.body;
+    return includeType && comment.type ? `${comment.type}: ${comment.body}` : comment.body;
   }
   const author = comment.in_reply_to?.author;
   return `Accepted review comment${author ? ` from ${author}` : ''}`;
@@ -94,12 +126,13 @@ export class CommentManager {
     );
   }
 
-  updateComment(index: number, newBody: string): void {
+  updateComment(index: number, newBody: string, type: CommentType | undefined): void {
     const comment = this.comments[index];
     if (!comment) {
       return;
     }
     comment.body = newBody;
+    comment.type = type;
     this.notifyListeners();
   }
 
@@ -138,7 +171,7 @@ export class CommentManager {
 }
 
 export function replyTarget(note: ReviewNote): ReplyTarget {
-  const target: ReplyTarget = { body: note.body };
+  const target: ReplyTarget = { body: note.body, type: note.type };
   if (note.origin !== undefined) {
     target.origin = note.origin;
   }
@@ -170,7 +203,8 @@ export function acceptedNoteEntries(
       line: note.line,
       side: note.side,
       body: '',
+      type: acceptedType(note),
       ...(note.commit_idx === undefined ? {} : { commit_idx: note.commit_idx }),
-      in_reply_to: { ...replyTarget(note), body: acceptedBody(note) },
+      in_reply_to: { ...replyTarget(note), body: acceptedBody(note), type: acceptedType(note) },
     }));
 }

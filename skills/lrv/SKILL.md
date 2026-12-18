@@ -109,8 +109,9 @@ lrv --phab-mcp-comments /tmp/phab.md ...
 - If the user asks for a local LLM pre-review, perform the review as the
   `lrv-agent` skill's "Writing review notes" describes before starting `lrv`, write a JSON array of review notes, and pass it with
   `--review-notes-file`. Do not make `lrv` call a model.
-- Local pre-review note schema: `file`, `line`, `side`, and `body` are
-  required. Optional fields: `id`, `author`, `date`, `source_url`,
+- Always set `type` on each pre-review note to `critical`, `major`, `minor`
+  or `nit`. Keep the label out of `body`. Include `file`, `line`, `side` and
+  `body`. Optional fields: `id`, `author`, `date`, `source_url`,
   `commit_idx`. Use exact diff file paths; use `side: "new"` for comments on
   changed/new code; use `file: "(commit)"`, `line: 1`, `side: "new"` for
   global comments. In series mode, set `commit_idx` to the zero-based commit

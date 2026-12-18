@@ -1,5 +1,11 @@
 import { clearEl, el } from './dom';
-import { commentDisplayText, commentEndLine, commentLineLabel, commentStartLine } from './comments';
+import {
+  commentDisplayText,
+  commentEndLine,
+  commentLineLabel,
+  commentSeverityBadge,
+  commentStartLine,
+} from './comments';
 import type { ReviewComment } from './comments';
 import { appendLinkifiedText } from './linkify';
 import { openModal } from './modal';
@@ -229,7 +235,9 @@ export class CommitMethods {
                 draft.summarizing = true;
                 delete draft.error;
                 try {
-                  draft.body = await this.summarizeDiscussion(draft.discussion!);
+                  const summary = await this.summarizeDiscussion(draft.discussion!);
+                  draft.body = summary.body;
+                  draft.type = summary.type ?? draft.type;
                 } catch (err) {
                   draft.error =
                     err instanceof Error ? err.message : 'Failed to request a summary. Try again.';
@@ -246,7 +254,6 @@ export class CommitMethods {
               className: 'discuss-btn',
               failure: 'Failed to send discussion. Try again.',
               altShortcut: {
-                hint: `${MOD_KEY_LABEL}+Alt+Enter to discuss`,
                 enabled: () => this.agentAttached,
               },
               run: async (body) => {
@@ -264,11 +271,16 @@ export class CommitMethods {
     const form = buildCommentForm({
       className: 'stacked-comment-form commit-message-comment-form',
       value: draft.body,
+      showCommentType: !draft.editComment?.in_reply_to,
+      commentType: draft.type,
+      onTypeChange: (type) => {
+        draft.type = type;
+      },
       error: draft.error,
-      placeholder: `Add a comment… (${MOD_KEY_LABEL}+Enter to save)`,
+      placeholder: 'Add a comment…',
       submit: {
         label: 'Save',
-        run: async (body) => {
+        run: async (body, type) => {
           if (draft.discussion) {
             await this.deleteDiscussion(draft.discussion);
           }
@@ -277,13 +289,14 @@ export class CommitMethods {
             if (index < 0) {
               throw new Error('This comment has been deleted. Copy your text before cancelling.');
             }
-            this.commentManager.updateComment(index, body);
+            this.commentManager.updateComment(index, body, type);
           } else {
             this.commentManager.addComment({
               file: '(commit)',
               line: draft.line,
               side: 'new',
               body,
+              type,
               ...(commitIdx === null ? {} : { commit_idx: commitIdx }),
             });
           }
@@ -309,9 +322,13 @@ export class CommitMethods {
       className: 'stacked-comment-meta',
       text: `Line ${commentLineLabel(comment)}`,
     });
+    const severity = commentSeverityBadge(comment.type);
+    if (severity) {
+      meta.appendChild(severity);
+    }
     const body = el('div', {
       className: 'stacked-comment-body',
-      text: commentDisplayText(comment),
+      text: commentDisplayText(comment, false),
     });
     const edit = el('button', { className: 'stacked-comment-edit btn-secondary', text: 'Edit' });
     const del = el('button', { className: 'stacked-comment-del btn-danger', text: 'Delete' });
@@ -319,6 +336,7 @@ export class CommitMethods {
       this.commitMessageDrafts.set(this.commentManager.currentCommitIdx, {
         line: comment.line,
         body: comment.body,
+        type: comment.type,
         editComment: comment,
         focus: true,
       });

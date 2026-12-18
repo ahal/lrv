@@ -90,11 +90,56 @@ pub struct DiffStats {
     pub files_changed: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommentType {
+    Critical,
+    Major,
+    Minor,
+    Nit,
+    // Kept for existing notes and drafts.
+    Nitpick,
+    Typo,
+    Suggestion,
+    Issue,
+    Question,
+    Thought,
+    FollowUp,
+    Praise,
+    Note,
+}
+
+impl CommentType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::Major => "major",
+            Self::Minor => "minor",
+            Self::Nit => "nit",
+            Self::Nitpick => "nitpick",
+            Self::Typo => "typo",
+            Self::Suggestion => "suggestion",
+            Self::Issue => "issue",
+            Self::Question => "question",
+            Self::Thought => "thought",
+            Self::FollowUp => "follow-up",
+            Self::Praise => "praise",
+            Self::Note => "note",
+        }
+    }
+
+    pub fn is_severity(self) -> bool {
+        matches!(self, Self::Critical | Self::Major | Self::Minor | Self::Nit)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Comment {
     pub file: String,
     pub line: CommentLine,
     pub side: Side,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub comment_type: Option<CommentType>,
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_idx: Option<usize>,
@@ -128,6 +173,8 @@ pub struct ReplyTarget {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub comment_type: Option<CommentType>,
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
@@ -153,6 +200,8 @@ pub struct ReviewNote {
     pub file: String,
     pub line: CommentLine,
     pub side: Side,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub comment_type: Option<CommentType>,
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
@@ -226,6 +275,7 @@ impl ReviewNote {
         commit_idx: Option<usize>,
     ) -> Self {
         Self {
+            comment_type: None,
             origin: NoteOrigin::Host,
             id,
             file: "(commit)".to_string(),
@@ -396,8 +446,12 @@ pub fn note_location_error(
 pub fn assign_note_ids(notes: &mut [ReviewNote]) {
     for note in notes {
         if note.id.is_none() {
-            let key =
+            let mut key =
                 serde_json::json!([note.file, note.side, note.line, note.commit_idx, note.body]);
+            // Keep existing untyped IDs stable for saved dispositions.
+            if let Some(kind) = note.comment_type {
+                key = serde_json::json!([key, kind]);
+            }
             let mut hash = 0xcbf29ce484222325u64;
             for byte in key.to_string().bytes() {
                 hash ^= u64::from(byte);
@@ -449,6 +503,7 @@ mod tests {
 
     fn note(file: &str, commit_idx: Option<usize>) -> ReviewNote {
         ReviewNote {
+            comment_type: None,
             origin: NoteOrigin::Agent,
             id: None,
             file: file.to_string(),
@@ -498,6 +553,10 @@ mod tests {
                 id: Some("given".to_string()),
                 ..note("a.rs", None)
             },
+            ReviewNote {
+                comment_type: Some(super::CommentType::Issue),
+                ..note("a.rs", None)
+            },
         ];
         assign_note_ids(&mut notes);
         let ids: Vec<_> = notes.iter().map(|n| n.id.clone().unwrap()).collect();
@@ -505,6 +564,7 @@ mod tests {
         assert_eq!(ids[0], ids[1]);
         assert_ne!(ids[0], ids[2]);
         assert_eq!(ids[3], "given");
+        assert_ne!(ids[0], ids[4]);
     }
 
     /// `a.rs` changes old line 5 into new lines 5-6 between context lines 4 and 7 (new 4 and 7).

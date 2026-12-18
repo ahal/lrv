@@ -6,13 +6,14 @@ import { appendLinkifiedText } from './linkify';
 import {
   commentEndLine,
   commentLineLabel,
+  commentSeverityBadge,
   commentStartLine,
   replyTarget,
   isForeignHostNote,
   type ReviewComment,
 } from './comments';
 import type { AppContext } from './types/app';
-import { acceptedBody, type ReviewNote } from './review-notes';
+import { acceptedBody, acceptedType, type ReviewNote } from './review-notes';
 import type { editor } from 'monaco-editor';
 
 type InlineThread = {
@@ -274,6 +275,10 @@ export class ReviewNoteMethods {
       note.read_only ? undefined : `${note.side} line ${commentLineLabel(note)}`,
     ].filter(Boolean);
     meta.textContent = pieces.join(' - ');
+    const severity = commentSeverityBadge(acceptedType(note));
+    if (severity) {
+      meta.appendChild(severity);
+    }
     if (note.source_url) {
       const link = el('a', {
         className: 'review-note-source',
@@ -294,7 +299,7 @@ export class ReviewNoteMethods {
     if (note.accepted_body !== undefined) {
       const original = el('div', { className: 'review-note-body review-note-original' });
       original.hidden = true;
-      appendLinkifiedText(original, note.body);
+      appendLinkifiedText(original, note.type ? `${note.type}: ${note.body}` : note.body);
       const toggle = el('button', {
         className: 'btn-secondary',
         text: 'Show original',
@@ -424,8 +429,14 @@ export class ReviewNoteMethods {
       openInlineReplyForm(actions, {
         submitLabel: 'Accept',
         value: acceptedBody(note),
-        onSubmit: (text) =>
-          this.reviewNoteManager.updateNote(note, { disposition: 'accepted', accepted_body: text }),
+        showCommentType: !note.reply_to,
+        commentType: acceptedType(note),
+        onSubmit: (text, type) =>
+          this.reviewNoteManager.updateNote(note, {
+            disposition: 'accepted',
+            accepted_body: text,
+            accepted_type: type ?? null,
+          }),
         onLayout: () => actions.closest('.review-note')?.dispatchEvent(new Event('note-layout')),
         onClose: () => {
           if (targetEditor && scrollTop !== undefined) {

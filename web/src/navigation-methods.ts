@@ -42,7 +42,7 @@ export class NavigationMethods {
       const target = e.composedPath()[0];
       if (
         target instanceof HTMLElement &&
-        (target.matches('input, textarea') || target.isContentEditable)
+        (target.matches('input, textarea, select') || target.isContentEditable)
       ) {
         return;
       }

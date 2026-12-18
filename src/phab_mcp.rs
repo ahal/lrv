@@ -94,6 +94,7 @@ fn parse_header(header: &str, body: String) -> Option<ReviewNote> {
         let line = parse_line_spec(num_str)?;
 
         Some(ReviewNote {
+            comment_type: None,
             origin: NoteOrigin::Host,
             id: None,
             file,

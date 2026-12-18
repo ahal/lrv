@@ -17,11 +17,12 @@ import type {
 import { DiscussionError, type Discussion } from './discussions';
 import { el, clearEl } from './dom';
 import { buildCommentForm, type CommentFormAction } from './comment-form';
-import { MOD_KEY_LABEL } from './platform';
 import {
   commentDisplayText,
   commentEndLine,
+  commentSeverityBadge,
   type CommentLine,
+  type CommentType,
   type ReviewComment,
 } from './comments';
 import { fetchJSON } from './api';
@@ -41,6 +42,7 @@ type StackedDraft = {
   side: Side;
   discussion?: Discussion;
   body?: string;
+  type?: CommentType | undefined;
   summarizing?: boolean;
   error?: string;
   textarea?: HTMLTextAreaElement;
@@ -864,7 +866,7 @@ export class StackedViewMethods {
       this.stackedCodeView?.clearSelectedLines({ notify: false });
       this.renderStackedComments();
     };
-    const doSave = async (body: string) => {
+    const doSave = async (body: string, type?: CommentType) => {
       const commitIdx = this.seriesInfo?.is_series ? this.currentCommitIdx : undefined;
       if (discussion) {
         await this.deleteDiscussion(discussion);
@@ -874,6 +876,7 @@ export class StackedViewMethods {
         line: draft.line,
         side: draft.side,
         body,
+        type,
       };
       this.commentManager.addComment(
         commitIdx === undefined ? comment : { ...comment, commit_idx: commitIdx },
@@ -890,7 +893,9 @@ export class StackedViewMethods {
         draft.summarizing = true;
         delete draft.error;
         try {
-          draft.body = await this.summarizeDiscussion(discussion!);
+          const summary = await this.summarizeDiscussion(discussion!);
+          draft.body = summary.body;
+          draft.type = summary.type ?? draft.type;
         } catch (err) {
           draft.error =
             err instanceof DiscussionError && err.status === 409
@@ -910,7 +915,6 @@ export class StackedViewMethods {
       className: 'discuss-btn',
       failure: 'Failed to send discussion. Try again.',
       altShortcut: {
-        hint: `${MOD_KEY_LABEL}+Alt+Enter to discuss`,
         enabled: () => this.agentAttached,
       },
       run: async (body) => {
@@ -928,6 +932,11 @@ export class StackedViewMethods {
       placeholder: 'Add a comment...',
       // Keep the text in the draft so a re-render doesn't lose it.
       value: draft.body,
+      showCommentType: true,
+      commentType: draft.type,
+      onTypeChange: (type) => {
+        draft.type = type;
+      },
       error: draft.error,
       submit: { label: 'Save', run: doSave },
       alternatives: [discussion ? summarize : discuss],
@@ -954,15 +963,20 @@ export class StackedViewMethods {
     const box = el('div', {
       className: reply ? 'stacked-comment-box stacked-comment-reply' : 'stacked-comment-box',
     });
-    const meta = reply
-      ? el('div', {
-          className: 'stacked-comment-meta',
-          text: `Reply${reply.author ? ` to ${reply.author}` : ''}`,
-        })
-      : null;
+    const meta =
+      reply || comment.type
+        ? el(
+            'div',
+            {
+              className: 'stacked-comment-meta',
+              text: reply ? `Reply${reply.author ? ` to ${reply.author}` : ''}` : '',
+            },
+            [commentSeverityBadge(comment.type)],
+          )
+        : null;
     const body = el('div', {
       className: 'stacked-comment-body',
-      text: commentDisplayText(comment),
+      text: commentDisplayText(comment, false),
     });
     const actions = el('div', { className: 'stacked-comment-actions-row' });
     const edit = el('button', { className: 'stacked-comment-edit btn-secondary', text: 'Edit' });
@@ -972,9 +986,11 @@ export class StackedViewMethods {
       const form = buildCommentForm({
         className: 'stacked-comment-form',
         value: comment.body,
+        showCommentType: !reply,
+        commentType: comment.type,
         submit: {
           label: 'Save',
-          run: (newBody) => this.commentManager.updateComment(index, newBody),
+          run: (newBody, type) => this.commentManager.updateComment(index, newBody, type),
         },
         alternatives: [
           {

@@ -42,7 +42,10 @@ Write a JSON array to a fresh file with your file-writing tool, then run
 `lrv --add-notes <path>`. Never put JSON in shell commands or use shell
 redirection, heredocs, `echo` or `printf` to write it.
 
-Include `body`, your name as `author`, and a location in each note.
+Include `body`, your name as `author`, and a location in each note. Always
+set `type` to `critical` for a severe defect, `major` for a material defect,
+`minor` for a limited issue, or `nit` for polish. Keep labels and
+Phabricator markup out of `body`.
 
 - `file` is the exact path in the diff. In a series, include the zero-based
   `commit_idx`.

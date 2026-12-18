@@ -19,6 +19,7 @@ fn comment(file: &str, line: CommentLine, body: &str, commit_idx: Option<usize>)
         side: Side::New,
         body: body.to_string(),
         commit_idx,
+        comment_type: None,
         in_reply_to: None,
     }
 }
@@ -35,10 +36,11 @@ fn drafts_round_trip_through_sqlite() {
     let path = db_path("round-trip");
     let store = CommentStore::open(&path, meta()).unwrap();
 
-    let comments = vec![
+    let mut comments = vec![
         comment("src/a.rs", CommentLine::Single(12), "first", None),
         comment("src/b.rs", CommentLine::Range((3, 7)), "second", Some(2)),
     ];
+    comments[0].comment_type = Some(lrv::types::CommentType::FollowUp);
     store.replace_draft(&comments, &[]).unwrap();
 
     let (session, stored) = CommentStore::load_session(&path, None).unwrap().unwrap();
@@ -47,6 +49,11 @@ fn drafts_round_trip_through_sqlite() {
     assert_eq!(session.title.as_deref(), Some("A review"));
     assert_eq!(stored.len(), 2);
     assert_eq!(stored[0].file, "src/a.rs");
+    assert_eq!(
+        stored[0].comment_type,
+        Some(lrv::types::CommentType::FollowUp)
+    );
+    assert_eq!(stored[1].comment_type, None);
     assert!(matches!(stored[0].line, CommentLine::Single(12)));
     assert_eq!(stored[0].commit_idx, None);
     assert_eq!(stored[1].body, "second");
@@ -59,6 +66,7 @@ fn replies_keep_the_note_they_answer() {
     let path = db_path("reply");
     let store = CommentStore::open(&path, meta()).unwrap();
     let note = ReplyTarget {
+        comment_type: None,
         origin: lrv::types::NoteOrigin::Agent,
         id: Some("42".to_string()),
         author: Some("alice".to_string()),

@@ -1,8 +1,10 @@
 import { el } from './dom';
 import {
   acceptedNoteEntries,
+  commentDisplayText,
   commentEndLine,
   commentLineLabel,
+  commentSeverityBadge,
   commentStartLine,
 } from './comments';
 import type { ReviewComment } from './comments';
@@ -22,6 +24,7 @@ export function commentKey(comment: ReviewComment): string {
     comment.side,
     comment.commit_idx ?? 0,
     comment.body,
+    comment.type,
   ]);
 }
 
@@ -667,6 +670,7 @@ export class DialogMethods {
       const previewHeader = el('div', { className: 'comment-preview-header' }, [
         el('span', { className: 'comment-preview-location', text: locationText }),
         el('span', { className: 'comment-preview-side', text: sideText }),
+        commentSeverityBadge(comment.type),
       ]);
 
       const fileKey = `${comment.file}:${comment.side}`;
@@ -708,7 +712,7 @@ export class DialogMethods {
 
     if (!note) {
       const plain = el('div', { className: 'comment-preview-body-plain' });
-      appendLinkifiedText(plain, comment.body);
+      appendLinkifiedText(plain, commentDisplayText(comment, false));
       container.appendChild(plain);
       return container;
     }
@@ -716,7 +720,9 @@ export class DialogMethods {
     const actionText = el('div', { className: 'comment-preview-action-text' });
     appendLinkifiedText(
       actionText,
-      comment.body.trim() || 'Ask the agent to address this review comment.',
+      comment.body.trim()
+        ? commentDisplayText(comment, false)
+        : 'Ask the agent to address this review comment.',
     );
     container.appendChild(
       el('div', { className: 'comment-preview-action' }, [
@@ -735,6 +741,10 @@ export class DialogMethods {
     }
 
     const quote = el('blockquote', { className: 'comment-preview-quote' });
+    const severity = commentSeverityBadge(note.type);
+    if (severity) {
+      reviewTitleChildren.push(severity);
+    }
     appendLinkifiedText(quote, note.body);
 
     const reviewChildren: Node[] = [

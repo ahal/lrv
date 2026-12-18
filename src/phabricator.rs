@@ -1,5 +1,6 @@
 use crate::types::{
-    rfc3339_utc, Comment, CommentLine, DiffResponse, NoteOrigin, ReviewAction, ReviewNote, Side,
+    rfc3339_utc, Comment, CommentLine, CommentType, DiffResponse, NoteOrigin, ReviewAction,
+    ReviewNote, Side,
 };
 use anyhow::{Context, Result};
 use reqwest::Client;
@@ -455,7 +456,9 @@ impl PhabricatorClient {
             if comment.removed.unwrap_or(false) {
                 continue;
             }
-            let body = comment.content.raw.as_deref().unwrap_or("").trim();
+            let raw = comment.content.raw.as_deref().unwrap_or("").trim();
+            let (severity, body) = parse_reviewhelper_inline(raw)
+                .map_or((None, raw), |(severity, body)| (Some(severity), body));
             if body.is_empty() {
                 continue;
             }
@@ -464,6 +467,7 @@ impl PhabricatorClient {
                 .as_ref()
                 .or(transaction.author_phid.as_ref());
             notes.push(ReviewNote {
+                comment_type: severity,
                 origin: NoteOrigin::Host,
                 id: Some(comment.note_id()),
                 file: file_path.to_string(),
@@ -588,6 +592,74 @@ pub struct RevisionPublish {
     pub action: ReviewAction,
 }
 
+// Phabricator only shows Review Helper header badges for allowlisted authors.
+pub(crate) fn format_comment(body: &str, kind: Option<CommentType>) -> String {
+    let Some(kind) = kind else {
+        return body.to_owned();
+    };
+    if kind.is_severity() {
+        return format!("**{}**\n\n{body}", kind.as_str().to_ascii_uppercase());
+    }
+    // Preserve the published format for existing conventional comment drafts.
+    let icon = match kind {
+        CommentType::Nitpick => "info-circle",
+        CommentType::Typo => "keyboard-o",
+        CommentType::Suggestion => "pencil",
+        CommentType::Issue => "exclamation-triangle",
+        CommentType::Question => "question-circle",
+        CommentType::Thought => "comment",
+        CommentType::FollowUp => "share",
+        CommentType::Praise => "thumbs-up",
+        CommentType::Note => "sticky-note",
+        _ => unreachable!("severities are handled above"),
+    };
+    let prefix = format!("{{nav,  icon={icon}, name={}:}} ", kind.as_str());
+    let body = if kind == CommentType::Issue {
+        body.strip_prefix("(IMPORTANT)")
+            .filter(|plain| plain.starts_with(&prefix))
+            .unwrap_or(body)
+    } else {
+        body
+    };
+    if body.starts_with(&prefix) {
+        return body.to_owned();
+    }
+    prefix + body
+}
+
+fn parse_reviewhelper_inline(raw: &str) -> Option<(CommentType, &str)> {
+    let mut lines = raw.split_inclusive('\n');
+    let opening = lines.next()?;
+    let namespace = lines.next()?;
+    if opening.trim_end() != "---" || namespace.trim_end() != "reviewhelper:" {
+        return None;
+    }
+    let mut severity = None;
+    let mut offset = opening.len() + namespace.len();
+    // Phabricator recognizes frontmatter only within the first 12 lines.
+    for line in lines.by_ref().take(10) {
+        offset += line.len();
+        if line.trim_end() == "---" {
+            return Some((severity?, raw[offset..].trim_start_matches(['\r', '\n'])));
+        }
+        let (key, value) = line.trim().split_once(':')?;
+        match key {
+            "severity" if severity.is_none() => {
+                severity = Some(match value.trim() {
+                    "critical" => CommentType::Critical,
+                    "major" => CommentType::Major,
+                    "minor" => CommentType::Minor,
+                    "nit" => CommentType::Nit,
+                    _ => return None,
+                });
+            }
+            "category" => (),
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Build the inlines and general comment for one revision.
 pub fn build_revision_publish(
     comments: &[Comment],
@@ -606,7 +678,7 @@ pub fn build_revision_publish(
             continue;
         }
         if comment.file == "(commit)" {
-            general.push(comment.body.as_str());
+            general.push(format_comment(&comment.body, comment.comment_type));
             continue;
         }
         let (line, length) = match comment.line {
@@ -621,16 +693,16 @@ pub fn build_revision_publish(
             .filter(|id| id.starts_with("PHID-XCMT-"))
             .cloned();
         revision.inlines.push(InlineDraft {
+            body: format_comment(&comment.body, comment.comment_type),
             file: comment.file.clone(),
             is_new_file: comment.side == Side::New,
             line,
             length,
-            body: comment.body.clone(),
             reply_to,
         });
     }
     if let Some(overall) = overall_comment.filter(|s| !s.trim().is_empty()) {
-        general.push(overall);
+        general.push(overall.to_string());
     }
     if !general.is_empty() {
         revision.comment = Some(general.join("\n\n"));
@@ -1551,6 +1623,7 @@ mod tests {
             side,
             body: format!("body of {file}"),
             commit_idx,
+            comment_type: None,
             in_reply_to: None,
         }
     }
@@ -2040,6 +2113,7 @@ mod tests {
         let reply = Comment {
             body: "Agreed.".into(),
             in_reply_to: Some(ReplyTarget {
+                comment_type: None,
                 origin: crate::types::NoteOrigin::Host,
                 id: Some("PHID-XCMT-parent".into()),
                 author: Some("alice".into()),
@@ -2250,6 +2324,44 @@ mod tests {
     }
 
     #[test]
+    fn typed_comments_use_conventional_remarkup_only_at_publish_time() {
+        assert_eq!(
+            super::format_comment(
+                "(IMPORTANT){nav,  icon=exclamation-triangle, name=issue:} Check this",
+                Some(super::CommentType::Issue),
+            ),
+            "{nav,  icon=exclamation-triangle, name=issue:} Check this",
+        );
+        for (kind, prefix) in [
+            ("nitpick", "{nav,  icon=info-circle, name=nitpick:} "),
+            ("typo", "{nav,  icon=keyboard-o, name=typo:} "),
+            ("suggestion", "{nav,  icon=pencil, name=suggestion:} "),
+            ("issue", "{nav,  icon=exclamation-triangle, name=issue:} "),
+            ("question", "{nav,  icon=question-circle, name=question:} "),
+            ("thought", "{nav,  icon=comment, name=thought:} "),
+            ("follow-up", "{nav,  icon=share, name=follow-up:} "),
+            ("praise", "{nav,  icon=thumbs-up, name=praise:} "),
+            ("note", "{nav,  icon=sticky-note, name=note:} "),
+        ] {
+            let mut note: Comment = serde_json::from_value(serde_json::json!({
+                "file": "(commit)", "line": 1, "side": "new", "type": kind, "body": "Check this"
+            }))
+            .unwrap();
+            let plan = build_revision_publish(
+                std::slice::from_ref(&note),
+                Some("overall"),
+                ReviewAction::Comment,
+            );
+            assert_eq!(plan.comment, Some(format!("{prefix}Check this\n\noverall")));
+            assert_eq!(note.body, "Check this");
+            note.file = "a.rs".into();
+            note.body = format!("{prefix}Check this");
+            let plan = build_revision_publish(&[note], None, ReviewAction::Comment);
+            assert_eq!(plan.inlines[0].body, format!("{prefix}Check this"));
+        }
+    }
+
+    #[test]
     fn revision_publish_joins_general_comments() {
         let comments = vec![
             comment("a.rs", CommentLine::Range((5, 8)), Side::Old, Some(1)),
@@ -2269,6 +2381,7 @@ mod tests {
     #[test]
     fn revision_publish_skips_replies_without_a_body() {
         let note = ReplyTarget {
+            comment_type: None,
             origin: crate::types::NoteOrigin::Agent,
             id: Some("7".into()),
             author: Some("alice".into()),
@@ -2305,7 +2418,7 @@ mod tests {
                 "phid": phid,
                 "authorPHID": null,
                 "removed": false,
-                "content": {"raw": "Why?"}
+                "content": {"raw": "---\nreviewhelper:\n  severity: major\n  category: correctness\n---\nWhy?"}
             })
         };
         let transaction: super::TransactionData = serde_json::from_value(serde_json::json!({
@@ -2320,6 +2433,9 @@ mod tests {
         let ids: Vec<_> = notes.iter().map(|note| note.id.as_deref()).collect();
         assert_eq!(ids, [Some("PHID-XCMT-1"), Some("7")]);
         assert!(notes.iter().all(|note| note.done));
+        assert!(notes.iter().all(|note| {
+            note.body == "Why?" && note.comment_type == Some(super::CommentType::Major)
+        }));
     }
 
     #[test]

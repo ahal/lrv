@@ -2007,6 +2007,7 @@ struct PublishRequest {
     revision: String,
     comments: Vec<Comment>,
     overall_comment: Option<String>,
+    overall_comment_type: Option<crate::types::CommentType>,
     #[serde(default)]
     action: crate::types::ReviewAction,
 }
@@ -2021,11 +2022,16 @@ async fn publish_phabricator(
     if payload.comments.iter().any(|c| !c.is_valid()) {
         return (StatusCode::BAD_REQUEST, "Invalid comment".into());
     }
+    let overall = payload
+        .overall_comment
+        .as_deref()
+        .filter(|body| !body.trim().is_empty())
+        .map(|body| crate::phabricator::format_comment(body, payload.overall_comment_type));
     match publisher
         .publish_revision(
             &payload.revision,
             &payload.comments,
-            payload.overall_comment.as_deref(),
+            overall.as_deref(),
             payload.action,
         )
         .await

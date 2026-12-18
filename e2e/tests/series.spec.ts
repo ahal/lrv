@@ -471,6 +471,15 @@ test.describe('Series mode E2E', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     const form = panel.locator('.commit-message-comment-form');
     await expect(form.locator('textarea')).toBeFocused();
+    const severity = form.locator('.comment-form-actions > .comment-type:last-child');
+    await expect(severity.locator('option')).toHaveText([
+      'No severity',
+      'Critical',
+      'Major',
+      'Minor',
+      'Nit',
+    ]);
+    await severity.selectOption('minor');
     await form.locator('textarea').fill('Explain why beta is needed');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -481,6 +490,7 @@ test.describe('Series mode E2E', () => {
 
     // Edit inline.
     await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(severity).toHaveValue('minor');
     await panel.locator('.commit-message-thread textarea').fill('Explain why beta exists');
     await panel.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(panel.locator('.commit-message-thread')).toContainText('Explain why beta exists');

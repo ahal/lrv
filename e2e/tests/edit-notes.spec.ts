@@ -75,6 +75,7 @@ for (const stacked of [false, true]) {
       await expect(note.locator('button', { hasText: /^Show original$/ })).toHaveCount(0);
       await note.locator('button', { hasText: /^Edit$/ }).click();
       await expect(note.locator('textarea')).toHaveValue('Original finding');
+      await note.locator('.comment-form-actions > .comment-type:last-child').selectOption('minor');
       await note.locator('textarea').fill('Edited finding for Finish');
       await note.locator('textarea').press('ControlOrMeta+Enter');
       // Wait for the serialized draft write before navigating away.
@@ -86,20 +87,23 @@ for (const stacked of [false, true]) {
             return app.reviewNoteManager.getEdits();
           }),
         )
-        .toEqual({ agent: 'Edited finding for Finish' });
+        .toEqual({ agent: { body: 'Edited finding for Finish', type: 'minor' } });
       await page.reload();
       await page.locator('#restore-yes-btn').click();
       await expect(page.locator('.review-note-status-accepted')).toHaveText('Accepted (edited)');
       await expect(page.locator('.review-note-accepted .review-note-body').first()).toHaveText(
         'Edited finding for Finish',
       );
+      await expect(
+        page.locator('.review-note-accepted .review-note-meta .comment-severity-badge'),
+      ).toHaveAttribute('data-severity', 'minor');
       // Exercise the actual recovery CLI while the session remains unfinished.
       await expect
         .poll(() => {
           const result = execFileSync(LRV_BIN, ['--recover'], { cwd: root, env, encoding: 'utf8' });
-          return JSON.parse(result).comments?.[0]?.in_reply_to?.body;
+          return JSON.parse(result).comments?.[0]?.in_reply_to;
         })
-        .toBe('Edited finding for Finish');
+        .toMatchObject({ body: 'Edited finding for Finish', type: 'minor' });
       await page.locator('#submit-review').click();
       await page.locator('.confirm-submit-btn').click();
       await expect.poll(() => server!.child.exitCode).toBe(0);
@@ -107,7 +111,8 @@ for (const stacked of [false, true]) {
       expect(result.comments).toHaveLength(1);
       expect(result.comments[0]).toMatchObject({
         body: '',
-        in_reply_to: { id: 'agent', body: 'Edited finding for Finish' },
+        type: 'minor',
+        in_reply_to: { id: 'agent', body: 'Edited finding for Finish', type: 'minor' },
       });
     } finally {
       await server?.stop();

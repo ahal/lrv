@@ -1,13 +1,13 @@
 import type { Discussion } from './discussions';
 import { el } from './dom';
 import { buildCommentForm, type CommentFormAction } from './comment-form';
-import { MOD_KEY_LABEL } from './platform';
 import {
   commentDisplayText,
   commentEndLine,
   commentLineLabel,
   commentStartLine,
   type CommentLine,
+  type CommentType,
 } from './comments';
 import type { AppContext, Side } from './types/app';
 import type { editor } from 'monaco-editor';
@@ -130,19 +130,20 @@ export class CommentsUIMethods {
       }
     };
 
-    const saveComment = async (body: string) => {
+    const saveComment = async (body: string, type?: CommentType) => {
       const commitIdx = this.commentManager.currentCommitIdx;
       if (discussion) {
         await this.deleteDiscussion(discussion);
       }
       if (existingIndex >= 0) {
-        this.commentManager.updateComment(existingIndex, body);
+        this.commentManager.updateComment(existingIndex, body, type);
       } else {
         this.commentManager.addComment({
           file,
           line: commentLine,
           side,
           body,
+          type,
           ...(commitIdx === null ? {} : { commit_idx: commitIdx }),
         });
       }
@@ -169,7 +170,10 @@ export class CommentsUIMethods {
         busyLabel: 'Summarizing…',
         needsText: false,
         failure: 'Failed to request a summary. Try again.',
-        run: async () => form.setValue(await this.summarizeDiscussion(discussion)),
+        run: async () => {
+          const summary = await this.summarizeDiscussion(discussion);
+          form.setValue(summary.body, summary.type);
+        },
       });
     } else {
       alternatives.push({
@@ -177,7 +181,6 @@ export class CommentsUIMethods {
         className: 'discuss-btn',
         failure: 'Failed to send discussion. Try again.',
         altShortcut: {
-          hint: `${MOD_KEY_LABEL}+Alt+Enter to discuss`,
           enabled: () => this.agentAttached,
         },
         run: async (body) => {
@@ -192,6 +195,8 @@ export class CommentsUIMethods {
       title: `Line ${existingComment ? commentLineLabel(existingComment) : this.commentLineLabel(commentLine)}${existingComment ? ' - Edit' : ''}`,
       placeholder: 'Add your comment...',
       value: existingComment?.body,
+      showCommentType: !existingComment?.in_reply_to,
+      commentType: existingComment?.type,
       autoGrow: true,
       submit: { label: 'Save', run: saveComment },
       alternatives,

@@ -1012,6 +1012,9 @@ body {
 }
 
 .stacked-comment-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 10px;
   color: var(--text-secondary);
 }
@@ -1402,11 +1405,64 @@ body {
   margin-bottom: 0;
 }
 
+.comment-severity-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid var(--severity-border, var(--border-color));
+  border-radius: 3px;
+  background: var(--severity-background, var(--bg-elevated));
+  color: var(--severity-text, var(--text-secondary));
+  font: bold 11px/16px var(--font-sans);
+  text-transform: uppercase;
+}
+
+:is(.comment-severity-badge, .comment-type)[data-severity='critical'] {
+  --severity-background: #fce8e8;
+  --severity-border: #ecadad;
+  --severity-text: #8e2222;
+}
+
+:is(.comment-severity-badge, .comment-type)[data-severity='major'] {
+  --severity-background: #fff0db;
+  --severity-border: #ecc297;
+  --severity-text: #9a4a0a;
+}
+
+:is(.comment-severity-badge, .comment-type)[data-severity='minor'] {
+  --severity-background: #fff6d6;
+  --severity-border: #e6d18b;
+  --severity-text: #735a14;
+}
+
+:is(.comment-severity-badge, .comment-type)[data-severity='nit'] {
+  --severity-background: #edf0f3;
+  --severity-border: #c6ced6;
+  --severity-text: #46515c;
+}
+
 .comment-form-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.comment-form-actions > .comment-type {
+  margin-left: auto;
+}
+
+.comment-type {
+  color: var(--text-secondary);
+  background: color-mix(
+    in srgb,
+    var(--bg-elevated),
+    var(--severity-border, var(--bg-elevated)) 20%
+  );
+}
+
+.comment-type option {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
 }
 
 .inline-reply {
@@ -1449,23 +1505,20 @@ body {
   margin-left: 8px;
 }
 
-.save-hint {
-  margin-left: auto;
-}
-
-.shortcut-hint {
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
 .btn-primary,
 .btn-secondary,
-.btn-danger {
+.btn-danger,
+.comment-type {
   padding: 6px 12px;
   border: none;
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
+}
+
+.comment-type {
+  min-height: 26px;
+  padding-inline: 8px;
 }
 
 .btn-primary {
@@ -2112,8 +2165,7 @@ body {
 
 body:not(.agent-attached) .discuss-btn,
 body:not(.agent-attached) .summarize-btn,
-body:not(.agent-attached) .discussion-reply-btn,
-body:not(.agent-attached) .discuss-hint {
+body:not(.agent-attached) .discussion-reply-btn {
   display: none;
 }
 
