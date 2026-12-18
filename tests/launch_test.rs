@@ -45,7 +45,15 @@ fn request_validation_and_provider_arguments() {
             req.validate().unwrap();
             let ctx = context();
             let dir = std::path::Path::new("/tmp/lrv-agent-x");
-            let command = build_command(&req, &ctx, "the prompt", dir);
+            let prompt = build_prompt(
+                dir,
+                &[
+                    PathBuf::from("/tmp/commit-0.diff"),
+                    PathBuf::from("/tmp/commit-1.diff"),
+                ],
+                &[],
+            );
+            let command = build_command(&req, &ctx, &prompt, dir);
             let command = command.as_std();
             assert_eq!(command.get_program(), provider);
             assert_eq!(
@@ -54,13 +62,7 @@ fn request_validation_and_provider_arguments() {
             );
             let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
             let mut expected = if provider == "claude" {
-                vec![
-                    "-p",
-                    "the prompt",
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                ]
+                vec!["-p", "--output-format", "stream-json", "--verbose"]
             } else {
                 vec!["exec"]
             };
@@ -94,25 +96,16 @@ fn request_validation_and_provider_arguments() {
                     "sandbox_workspace_write.network_access=true",
                     "-C",
                     &ctx.working_directory,
-                    "the prompt",
                 ]);
             }
+            expected.extend(["--", &prompt]);
             assert_eq!(args, expected);
-            let prompt = build_prompt(
-                dir,
-                &[
-                    PathBuf::from("/tmp/commit-0.diff"),
-                    PathBuf::from("/tmp/commit-1.diff"),
-                ],
-                &[],
-            );
             assert!(prompt.contains("commit_idx 1: file /tmp/commit-1.diff"));
             assert!(prompt.contains("Immediately run lrv --listen"));
             assert!(prompt.contains("If your permissions allow it, read other files"));
             assert!(prompt.contains("never a position in a diff file"));
             assert!(prompt.contains("--listen-timeout 540"));
-            assert!(prompt
-                .contains("inside /tmp/lrv-agent-x (for example /tmp/lrv-agent-x/notes-1.json"));
+            assert!(prompt.contains("Write all notes files inside /tmp/lrv-agent-x."));
             assert!(prompt.contains(lrv::skill::EMBEDDED_AGENT_SKILL));
         }
     }
